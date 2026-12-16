@@ -6,6 +6,20 @@
 
 mod audio;
 mod brain;
+#[cfg(windows)]
+mod job;
+#[cfg(not(windows))]
+mod job {
+    pub struct Job;
+    impl Job {
+        pub fn new() -> Result<Self, String> {
+            Err("Job Object 仅 Windows".into())
+        }
+        pub fn assign(&self, _: &std::process::Child) -> Result<(), String> {
+            Ok(())
+        }
+    }
+}
 mod secrets;
 mod session;
 mod settings;
@@ -26,6 +40,8 @@ pub struct AppState {
     settings: Mutex<Settings>,
     session: Mutex<Option<SessionHandle>>,
     brain: Mutex<Option<brain::Brain>>,
+    mcp: Mutex<Option<brain::Brain>>,
+    job: Option<Arc<job::Job>>,
     gate: Arc<ConfirmGate>,
     draw: Arc<AtomicBool>,
 }
@@ -114,6 +130,92 @@ fn runtime_status(app: AppHandle) -> serde_json::Value {
     }
 }
 
+/// MCP 服务状态：地址 + token + 是否在跑，界面直接展示给 MCP 客户端用。
+#[tauri::command]
+fn mcp_status(app: AppHandle) -> Result<serde_json::Value, String> {
+    let state = app.state::<AppState>();
+    let s = state.settings.lock().map_err(|_| "状态锁坏了".to_string())?;
+    let running = state
+        .mcp
+        .lock()
+        .ok()
+        .and_then(|mut g| g.as_mut().map(|b| b.alive()))
+        .unwrap_or(false);
+    Ok(serde_json::json!({
+        "enabled": s.mcp_enabled,
+        "port": s.mcp_port,
+        "token": s.mcp_token,
+        "url": format!("http://127.0.0.1:{}/mcp", s.mcp_port),
+        "running": running,
+    }))
+}
+
+#[tauri::command]
+fn set_mcp(app: AppHandle, enabled: bool) -> Result<(), String> {
+    {
+        let state = app.state::<AppState>();
+        let mut s = state.settings.lock().map_err(|_| "状态锁坏了".to_string())?;
+        s.mcp_enabled = enabled;
+        if enabled && s.mcp_token.len() < 32 {
+            s.mcp_token = new_token();
+        }
+        settings::save(&s)?;
+    }
+    sync_mcp(&app)
+}
+
+/// 本地回环服务的 token：48 位十六进制，够长且无空格。
+fn new_token() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id() as u128;
+    let mut out = String::new();
+    for salt in 0u128..3 {
+        let mut h = RandomState::new().build_hasher();
+        h.write_u128(nanos ^ (pid << 64) ^ salt);
+        out.push_str(&format!("{:016x}", h.finish()));
+    }
+    out
+}
+
+/// 按设置把 MCP 子进程拉起来或停掉；已在跑就不重复拉。
+fn sync_mcp(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let (enabled, mcp_port, brain_port, token, python) = {
+        let s = state.settings.lock().map_err(|_| "状态锁坏了".to_string())?;
+        (s.mcp_enabled, s.mcp_port, s.brain_port, s.mcp_token.clone(), s.python.clone())
+    };
+    let mut slot = state.mcp.lock().map_err(|_| "状态锁坏了".to_string())?;
+    if let Some(b) = slot.as_mut() {
+        if !enabled {
+            b.stop();
+            *slot = None;
+            return Ok(());
+        }
+        if b.alive() {
+            return Ok(());
+        }
+        *slot = None;
+    }
+    if !enabled {
+        return Ok(());
+    }
+    let b = brain::start_mcp(
+        brain::bundled_python(app).as_deref(),
+        &python,
+        mcp_port,
+        brain_port,
+        &token,
+        state.job.as_deref(),
+    )?;
+    *slot = Some(b);
+    Ok(())
+}
+
 fn start(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     let s = state.settings.lock().map_err(|_| "状态锁坏了".to_string())?.clone();
@@ -140,6 +242,7 @@ fn start(app: &AppHandle) -> Result<(), String> {
             &s.stt_language,
             s.brain_port,
             &keys,
+            state.job.as_deref(),
         )?;
         if let Ok(mut slot) = state.brain.lock() {
             *slot = Some(b);
@@ -151,6 +254,11 @@ fn start(app: &AppHandle) -> Result<(), String> {
             }
             return Err(e);
         }
+    }
+
+    // MCP 服务跟随设置：开了就随会话一起可用（没开则不动）。
+    if let Err(e) = sync_mcp(app) {
+        let _ = app.emit("session://error", serde_json::json!({ "code": "mcp", "message": e }));
     }
 
     let app_for_done = app.clone();
@@ -235,11 +343,15 @@ pub(crate) fn ensure_overlay(app: &AppHandle) {
 fn main() {
     let loaded = settings::load();
     let draw = Arc::new(AtomicBool::new(loaded.draw_enabled));
+    // 作业对象建不起来也不致命：还有 stdin 看门狗兜底。
+    let job = job::Job::new().ok().map(Arc::new);
     tauri::Builder::default()
         .manage(AppState {
             settings: Mutex::new(loaded),
             session: Mutex::new(None),
             brain: Mutex::new(None),
+            mcp: Mutex::new(None),
+            job,
             gate: Arc::new(ConfirmGate::default()),
             draw,
         })
@@ -256,7 +368,9 @@ fn main() {
             pending_confirm,
             draw_event,
             set_draw_enabled,
-            runtime_status
+            runtime_status,
+            mcp_status,
+            set_mcp
         ])
         .setup(|app| {
             let show = MenuItemBuilder::with_id("show", "打开面板").build(app)?;
@@ -294,10 +408,27 @@ fn main() {
 
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("Sky Agent")
-                .inner_size(420.0, 640.0)
+                .inner_size(460.0, 760.0)
                 .build()?;
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            // 退出时显式收掉会话与子进程；Job Object 再保证崩溃/被杀时也清干净。
+            if let tauri::RunEvent::Exit = event {
+                let state = app.state::<AppState>();
+                stop(app);
+                if let Ok(mut slot) = state.brain.lock() {
+                    if let Some(mut b) = slot.take() {
+                        b.stop();
+                    }
+                }
+                if let Ok(mut slot) = state.mcp.lock() {
+                    if let Some(mut b) = slot.take() {
+                        b.stop();
+                    }
+                }
+            }
+        });
 }

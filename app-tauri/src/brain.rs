@@ -25,6 +25,10 @@ impl Brain {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+
+    pub fn alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
+    }
 }
 
 /// 随安装包一起装进来的 Python（或开发时 `packaging/stage-brain.ps1` 暂存的）。
@@ -60,6 +64,7 @@ pub fn start(
     stt_language: &str,
     port: u16,
     keys: &[(String, String)],
+    job: Option<&crate::job::Job>,
 ) -> Result<Brain, String> {
     let (exe, prefix): (PathBuf, Vec<OsString>) = match bundled {
         Some(p) => (
@@ -113,5 +118,59 @@ pub fn start(
         }
     })?;
     let stdin = child.stdin.take().ok_or("拿不到 brain 的 stdin")?;
+    if let Some(j) = job {
+        // 挂进 KILL_ON_JOB_CLOSE 作业：app 没了，整棵子进程树由系统直接清掉，
+        // 不依赖子进程自觉看 stdin（看门狗保留作第二道保险）。
+        let _ = j.assign(&child);
+    }
+    Ok(Brain { child, _stdin: stdin })
+}
+
+/// MCP 服务子进程：`cli mcp --http 127.0.0.1:port`，Bearer token 鉴权。
+/// 它通过回环控制口桥接到正在跑的 brain；没有 brain 时退化为本地 dry-run 会话。
+pub fn start_mcp(
+    bundled: Option<&Path>,
+    python: &str,
+    mcp_port: u16,
+    brain_port: u16,
+    token: &str,
+    job: Option<&crate::job::Job>,
+) -> Result<Brain, String> {
+    let (exe, prefix): (PathBuf, Vec<OsString>) = match bundled {
+        Some(p) => (
+            p.to_path_buf(),
+            vec!["-I".into(), "-B".into(), "-m".into(), "freefall.cli".into(), "mcp".into()],
+        ),
+        None => {
+            let exe = if python.trim().is_empty() { "python" } else { python.trim() };
+            (PathBuf::from(exe), vec!["-m".into(), "freefall".into(), "mcp".into()])
+        }
+    };
+    let mut cmd = Command::new(&exe);
+    cmd.args(&prefix);
+    cmd.args(["--http", &format!("127.0.0.1:{mcp_port}")]);
+    cmd.env("FREEFALL_EXIT_WITH_APP", "1");
+    cmd.env("FREEFALL_MCP_TOKEN", token);
+    cmd.env("FREEFALL_PORT", brain_port.to_string());
+    cmd.env("FREEFALL_NO_BANNER", "1");
+    cmd.env("PYTHONIOENCODING", "utf-8");
+    cmd.env("PYTHONUTF8", "1");
+
+    let log_dir = settings::dir();
+    std::fs::create_dir_all(&log_dir).map_err(|e| format!("创建日志目录失败：{e}"))?;
+    let log = File::create(log_dir.join("mcp.log")).map_err(|e| format!("打开 mcp 日志失败：{e}"))?;
+    let err = log.try_clone().map_err(|e| e.to_string())?;
+    cmd.stdout(Stdio::from(log)).stderr(Stdio::from(err));
+    cmd.stdin(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("启动 MCP 失败（{}）：{e}", exe.display()))?;
+    let stdin = child.stdin.take().ok_or("拿不到 MCP 的 stdin")?;
+    if let Some(j) = job {
+        let _ = j.assign(&child);
+    }
     Ok(Brain { child, _stdin: stdin })
 }
