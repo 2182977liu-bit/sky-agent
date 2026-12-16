@@ -164,7 +164,7 @@ fn start(app: &AppHandle) -> Result<(), String> {
         }
         if let Ok(mut slot) = state.session.lock() {
             *slot = None;
-        }
+        };
     });
     let handle = session::spawn(
         app.clone(),
