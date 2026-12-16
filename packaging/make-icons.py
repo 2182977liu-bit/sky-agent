@@ -44,6 +44,7 @@ def placeholder() -> Image.Image:
 
 def main() -> int:
     canvas = from_banner() if SRC.exists() else placeholder()
+    DST.parent.mkdir(parents=True, exist_ok=True)
     canvas.save(DST, format="ICO", sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)])
     print("wrote", DST, "(banner)" if SRC.exists() else "(placeholder)")
     return 0
