@@ -6,16 +6,13 @@ Windows 上的语音 + 屏幕智能体：Tauri 2 壳 + freefall 的客户端核�
 自带 Rust 的 Windows/Linux 客户端骨架），另外从 [Anil-matcha/open-skydive](https://github.com/Anil-matcha/open-skydive)
 移植了 `claudecode:` provider。来源与逐文件改动见 [`NOTICE.md`](NOTICE.md)。
 
-> **状态：代码已写完，但没有编译、没有运行、没有在真机 Windows 上验证过。**
-> 本仓库由 AI 一次性改写完成，按约定没有执行任何构建或测试；下面的命令需要你自己跑。
+> **状态：本地没有编译、没有运行、没有在真机 Windows 上验证过；安装包由 GitHub Actions 编译。**
+> 构建报错就按 `ci-logs` 分支里的日志改，改完推 main 自动重跑，直到 Releases 里出现安装包。
 
 > **仓库内容**：本仓库是 freefall 的增量——新增文件按原路径存放，对上游已有文件的改动在
-> [`patches/`](patches/)。GitHub 上如果看不到 `src/freefall/brain/`、`clients/windows/src/win/`、
-> `tests/` 这些上游目录，说明远端只推了增量（推送时这台机器没有 git，连接器只能逐个文件传文本）；
-> 完整工程在本地 `E:\project\doubao\sky`，按文末「把完整工程推上去」补齐。
->
-> **GitHub Actions 出安装包需要完整工程**：`.github/workflows/build-windows.yml` 在 main 分支上
-> 被 push 时自动编译，前提是仓库里有上面那些上游目录。只推了增量时它会在 checkout 之后失败，先按文末补齐。
+> [`patches/`](patches/)。GitHub 上看不到 `src/freefall/brain/`、`clients/windows/src/win/`、
+> `tests/` 这些上游目录是正常的：**CI 会自己 checkout 上游并组装**，不需要把完整工程推上来。
+> 完整工程在本地 `E:\project\doubao\sky`；想把它整个推上去见文末（可选，只为二进制和测试文件）。
 
 ## 安装（普通用户，不用敲命令）
 
@@ -28,15 +25,25 @@ Windows 上的语音 + 屏幕智能体：Tauri 2 壳 + freefall 的客户端核�
 
 运行时文件：`%APPDATA%\sky-agent\settings.json`、`%APPDATA%\sky-agent\brain.log`；API key 存 Windows 凭据管理器（服务名 `sky-agent`）。
 
-## 自动出包（GitHub Actions）
+## 自动出包（GitHub Actions，自组装上游源码）
 
 `.github/workflows/build-windows.yml`：push 到 main（或手动 Run workflow）时——
 
-1. `packaging/stage-brain.ps1` 把 python.org 内嵌 Python 3.13.17（SHA-256 锁定）和
+1. checkout 本仓库（增量）+ checkout 上游 freefall，**固定在 `6066e577444ff92e4ec599dcc36925b476e09cd6`**
+   （2026-12-16 10:59 UTC，与本地工程逐字节一致）。上游之后的提交改了 `clients/protocol/src/brain.rs`
+   （`owner_nonce`/`owner_proof`）和 `src/freefall/brain/loop.py`，与本仓库补丁不兼容，所以不跟 HEAD。
+2. 上游树为底、本仓库文件覆盖，再 `git apply -p1 patches/*.patch`，组装出完整源码到 `build/`。
+3. `packaging/stage-brain.ps1` 把 python.org 内嵌 Python 3.13.17（SHA-256 锁定）和
    `scripts/brain-lock-windows.txt` 哈希锁定的依赖、`src/freefall` 装进 `app-tauri/brain-runtime/`；
-2. `packaging/make-icons.py` 把 `icon.png`（横幅图）做成 256×256 的 `icons/icon.ico`；
-3. `tauri build --bundles nsis` 生成 NSIS 安装包（`bundle.resources` 把 `brain-runtime/` 装到安装目录 `brain/`）；
-4. 安装包上传为 Actions artifact，并自动挂到 Releases（标签 `build-<运行号>`，prerelease）。
+4. `packaging/make-icons.py` 出 256×256 的 `icons/icon.ico`（仓库没有横幅 `icon.png` 时画蓝底白 S 占位）；
+5. `tauri build --bundles nsis` 生成 NSIS 安装包（`bundle.resources` 把 `brain-runtime/` 装到安装目录 `brain/`）；
+6. 安装包上传为 Actions artifact，并自动挂到 Releases（标签 `build-<运行号>`，prerelease）。
+
+cargo 缓存失败也保存（`cache-on-failure`），改错重跑不用冷编译。
+
+**读 CI 日志**：每次运行结束（成功或失败）都把各步日志（`assemble.log`、`stage-brain.log`、`icons.log`、
+`tauri-build.log`、`installer.txt`）和 `status.json`（run 号 / sha / 结论 / 上游 commit）推到孤儿分支
+**`ci-logs`**。直接看那个分支的文件即可，不需要 Actions 日志权限。
 
 壳启动 brain 时（`app-tauri/src/brain.rs`）依次找 `资源目录\brain\python\python.exe`、exe 同级
 `brain\python\python.exe`、源码树的 `app-tauri\brain-runtime\python\python.exe`，找到就用 `-I -B -m freefall.cli serve`
@@ -62,14 +69,15 @@ clients/core/        客户端核心（会话、安全闸、隐私过滤、绘�
 clients/windows/     Windows 后端（WGC 截屏、UIA、SendInput、低层钩子）
 clients/linux/       上游的 Linux 后端，未改动
 app-tauri/           本仓库新增的 Tauri 壳
-app/                 上游 macOS Swift 客户端，仅作协议与界面参考
+app/                 上游 macOS Swift 客户端，仅作协议与界面参考（不在本仓库，CI 组装时来自上游）
 protocol/            协议 JSON（freefall-protocol.v1.json，含 x-draw）
 packaging/           stage-brain.ps1（组装内置 brain 运行时）、make-icons.py（生成 .ico）
-.github/workflows/   build-windows.yml（自动编译 NSIS 安装包并发 Release）
-tests/ scripts/      上游测试与脚本
+patches/             对上游已有文件的 unified diff（CI 用 git apply 打上）
+.github/workflows/   build-windows.yml（自组装 + 编译 NSIS 安装包 + 发 Release + 推 ci-logs）
+tests/ scripts/      上游测试与脚本（不在本仓库，CI 组装时来自上游）
 ```
 
-## 从源码运行（开发者）
+## 从源码运行（开发者，需要本地完整工程）
 
 需要：Python 3.13.x（与内嵌 Python 同小版本，脚本会检查）、Rust ≥ 1.88（core 用了 let-chain）、WebView2（Win11 自带）。
 
@@ -103,9 +111,8 @@ python -m venv .venv
 
 ## 已知限制（如实）
 
-1. **什么都没编译过。** 上面每条命令都可能直接报错，尤其是 `app-tauri`（Tauri 2 的 API 细节）和
-   `clients/core` 的新补丁。安装包链路（`packaging/stage-brain.ps1`、`bundle.resources` 映射、
-   NSIS、`build.rs` 占位图标）同样没实际跑过，第一次 Actions 构建可能要按日志修。
+1. **本地什么都没编译过。** 安装包由 CI 编译；第一次构建可能要按 `ci-logs` 日志修几轮
+   （尤其 `app-tauri` 的 Tauri 2 API 细节和 `clients/core` 的新补丁）。
    依赖锁沿用上游 `scripts/brain-lock-windows.txt`（和本仓库 `pyproject.toml` 的依赖完全一致）。
 2. **drive 模式未在真机验证。** 上游 `clients/core/src/runner.rs` 自己写着：drive 的修复
    "All are built and tested with fakes; none has run on Windows yet"。本仓库加的同意勾选和确认弹窗同样没跑过。
@@ -120,9 +127,10 @@ python -m venv .venv
 7. **`open` 走 `cmd /C start`**，挡住了 `& | < > ^ " %`，但没有应用白名单。
 8. `Makefile` 的目标大多针对 macOS/Linux，Windows 上请直接用上面的命令；`app/`（Swift）和 `clients/linux/` 原样保留，未适配。
 
-## 把完整工程推上去（需要 git）
+## 把完整工程推上去（可选，需要 git）
 
-远端目前只有增量（新增文件 + `patches/`）。装好 git 后，在本地完整工程上执行：
+CI 不需要这一步。只有想把二进制（`app-tauri/icons/icon.png`、`tests/` 里的 `.wav`、
+`clients/brain/*/tests/fixtures/*.json`）和上游测试也放进仓库时才做：
 
 ```powershell
 cd E:\project\doubao\sky
@@ -134,8 +142,8 @@ git push -u origin main --force
 ```
 
 `--force` 会用本地完整工程覆盖远端的增量内容（远端没有本地没有的文件，所以不会丢东西）。
-二进制文件（`app-tauri/icons/icon.png`、`tests/` 里的 `.wav`、`clients/brain/*/tests/fixtures/*.json`）
-也只能靠这条命令上去：连接器传的是文本，推不了二进制。
+推全量后 CI 仍然能跑：assemble 对每个补丁先 `git apply --check`，失败再 `--reverse --check`，
+已应用的自动跳过，不会重复打补丁。
 
 ## 路线图
 
