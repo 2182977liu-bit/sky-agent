@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Sky Agent</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 14px; font: 13px/1.5 "Segoe UI", system-ui, sans-serif; background: #16181d; color: #e6e8ec; }
+  h1 { font-size: 15px; margin: 0 0 10px; }
+  h2 { font-size: 12px; margin: 16px 0 6px; color: #9aa3b2; font-weight: 600; letter-spacing: .04em; }
+  label { display: block; margin: 6px 0 2px; color: #9aa3b2; }
+  input, select, textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; border: 1px solid #2c313a; background: #1d2026; color: inherit; font: inherit; }
+  textarea { min-height: 56px; resize: vertical; }
+  .row { display: flex; gap: 8px; align-items: center; }
+  .row > * { flex: 1; }
+  .check { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
+  .check input { width: auto; }
+  button { padding: 7px 12px; border-radius: 6px; border: 1px solid #2c313a; background: #262b33; color: inherit; font: inherit; cursor: pointer; }
+  button.primary { background: #2f6fde; border-color: #2f6fde; }
+  button.danger { background: #7a2b2b; border-color: #7a2b2b; }
+  button:disabled { opacity: .5; cursor: default; }
+  #status { padding: 6px 8px; border-radius: 6px; background: #1d2026; border: 1px solid #2c313a; white-space: pre-wrap; }
+  #log { height: 150px; overflow: auto; font: 11px/1.5 ui-monospace, Consolas, monospace; background: #111317; border: 1px solid #2c313a; border-radius: 6px; padding: 6px 8px; white-space: pre-wrap; }
+  .hint { color: #7c8594; font-size: 11px; margin-top: 2px; }
+  .keys { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center; }
+  .ok { color: #5fbf7f; }
+</style>
+</head>
+<body>
+<h1>Sky Agent</h1>
+<div id="status">未连接</div>
+
+<h2>会话</h2>
+<div class="row">
+  <button id="start" class="primary">开始</button>
+  <button id="stop" class="danger" disabled>停止</button>
+</div>
+<div class="row" style="margin-top:8px">
+  <textarea id="text" placeholder="要它做什么？例如：打开记事本，输入 hello"></textarea>
+</div>
+<div class="row">
+  <button id="send" disabled>发送</button>
+  <button id="talk" disabled>按住说话</button>
+  <button id="clearDraw">清空绘制</button>
+</div>
+
+<h2>模式</h2>
+<select id="mode">
+  <option value="dry-run">dry-run（只演练，不动任何东西）</option>
+  <option value="background">background（后台操作绑定应用）</option>
+  <option value="drive">drive（真实鼠标键盘，需同意）</option>
+  <option value="guide">guide（只讲解和指点，不动手）</option>
+</select>
+<div class="check"><input type="checkbox" id="driveConsent"><label for="driveConsent" style="margin:0">我同意 drive 模式真实操作我的鼠标键盘</label></div>
+<div class="check"><input type="checkbox" id="drawEnabled"><label for="drawEnabled" style="margin:0">允许在屏幕上绘制（Guide 指点）</label></div>
+<label>私有模式绑定应用（可执行名，留空为全屏）</label>
+<input id="privateApp" placeholder="notepad">
+
+<h2>模型</h2>
+<label>provider</label>
+<input id="provider" placeholder="openrouter:google/gemini-3.1-flash-lite">
+<div class="hint">订阅类填 <code>chatgpt</code>（用本机 Codex CLI）或 <code>claudecode</code>（用本机 Claude Code CLI）；本地填 <code>ollama:模型名</code>；API key 类填 <code>openrouter:厂商/模型</code>、<code>openai:模型</code>、<code>anthropic:模型</code>、<code>gemini:模型</code>、<code>deepseek:模型</code>。留空用 brain 默认。</div>
+<label>decider（快判模型，留空用默认）</label>
+<input id="decider">
+<label>语音识别 stt（留空用 brain 默认）</label>
+<input id="stt" placeholder="whisper-local / openai:gpt-4o-mini-transcribe / deepseek:asr">
+<label>stt 语言（留空自动）</label>
+<input id="sttLanguage" placeholder="zh">
+
+<h2>brain</h2>
+<div class="check"><input type="checkbox" id="startBrain"><label for="startBrain" style="margin:0">由本程序启动 brain</label></div>
+<label>Python（装了 freefall 的解释器）</label>
+<input id="python" placeholder="C:\path\to\.venv\Scripts\python.exe">
+<label>端口</label>
+<input id="brainPort" type="number" value="8765">
+
+<h2>API key（存 Windows 凭据管理器）</h2>
+<div id="keys" class="keys"></div>
+<div class="hint">订阅类和本地模型不需要 key。填好一个就点保存。</div>
+
+<h2>日志</h2>
+<div id="log"></div>
+
+<script>
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+const $ = (id) => document.getElementById(id);
+let running = false;
+
+function log(line) {
+  const el = $('log');
+  el.textContent += line + '\n';
+  el.scrollTop = el.scrollHeight;
+}
+
+function readSettings() {
+  return {
+    provider: $('provider').value.trim(),
+    decider: $('decider').value.trim(),
+    stt: $('stt').value.trim(),
+    stt_language: $('sttLanguage').value.trim(),
+    python: $('python').value.trim(),
+    brain_port: Number($('brainPort').value) || 8765,
+    mode: $('mode').value,
+    private_app: $('privateApp').value.trim(),
+    drive_consent: $('driveConsent').checked,
+    draw_enabled: $('drawEnabled').checked,
+    start_brain: $('startBrain').checked,
+  };
+}
+
+function fillSettings(s) {
+  $('provider').value = s.provider || '';
+  $('decider').value = s.decider || '';
+  $('stt').value = s.stt || '';
+  $('sttLanguage').value = s.stt_language || '';
+  $('python').value = s.python || '';
+  $('brainPort').value = s.brain_port || 8765;
+  $('mode').value = s.mode || 'dry-run';
+  $('privateApp').value = s.private_app || '';
+  $('driveConsent').checked = !!s.drive_consent;
+  $('drawEnabled').checked = !!s.draw_enabled;
+  $('startBrain').checked = !!s.start_brain;
+}
+
+async function save() {
+  try {
+    const s = readSettings();
+    await invoke('save_settings', { settings: s });
+    await invoke('set_draw_enabled', { enabled: s.draw_enabled });
+    log('设置已保存');
+  } catch (e) { log('保存设置失败：' + e); }
+}
+
+function setRunning(on) {
+  running = on;
+  $('start').disabled = on;
+  $('stop').disabled = !on;
+  $('send').disabled = !on;
+  $('talk').disabled = !on;
+}
+
+async function refreshKeys() {
+  const rows = await invoke('key_status');
+  const box = $('keys');
+  box.innerHTML = '';
+  for (const [vendor, env, has] of rows) {
+    const input = document.createElement('input');
+    input.type = 'password';
+    input.placeholder = has ? '已保存（留空保持不变）' : '未设置';
+    const btn = document.createElement('button');
+    btn.textContent = has ? '更新' : '保存';
+    btn.onclick = async () => {
+      if (!input.value) { log(env + '：没填内容'); return; }
+      try { await invoke('save_key', { name: env, value: input.value }); input.value = ''; log(env + ' 已保存'); refreshKeys(); }
+      catch (e) { log('保存密钥失败：' + e); }
+    };
+    const label = document.createElement('div');
+    label.innerHTML = `<span class="${has ? 'ok' : ''}">${vendor}</span> <span class="hint">${env}</span>`;
+    label.style.alignSelf = 'center';
+    box.appendChild(label);
+    box.appendChild(btn);
+    // 输入框放在下一行，避免挤压
+    input.style.gridColumn = '1 / span 2';
+    box.appendChild(input);
+  }
+}
+
+$('start').onclick = async () => {
+  await save();
+  try { await invoke('start_session'); } catch (e) { log('启动失败：' + e); }
+};
+$('stop').onclick = () => invoke('stop_session');
+$('send').onclick = async () => {
+  const text = $('text').value.trim();
+  if (!text) return;
+  $('text').value = '';
+  try { await invoke('send_text', { text }); log('> ' + text); } catch (e) { log('发送失败：' + e); }
+};
+$('talk').onmousedown = () => invoke('talk', { on: true });
+$('talk').onmouseup = () => invoke('talk', { on: false });
+$('talk').onmouseleave = () => { if (running) invoke('talk', { on: false }); };
+$('clearDraw').onclick = async () => {
+  await invoke('draw_event', { kind: 'cleared' });
+  log('已请求清空绘制');
+};
+$('mode').onchange = save;
+$('driveConsent').onchange = save;
+$('drawEnabled').onchange = save;
+$('startBrain').onchange = save;
+
+listen('session://state', (e) => {
+  const { state, message, mode, session } = e.payload;
+  $('status').textContent = state + (mode ? ` · ${mode}` : '') + (message ? ` — ${message}` : '');
+  setRunning(state === 'running' || state === 'connecting');
+  log(`[${state}] ${message || ''}${session ? ' session=' + session : ''}`);
+});
+listen('session://label', (e) => log('· ' + e.payload.label));
+listen('session://say', (e) => log('“' + e.payload.text + '”'));
+listen('session://error', (e) => log(`brain 错误 ${e.payload.code}: ${e.payload.message}`));
+listen('session://log', (e) => log(e.payload.line));
+listen('session://talk', (e) => $('talk').textContent = e.payload.on ? '正在听…松开结束' : '按住说话');
+
+(async () => {
+  try {
+    fillSettings(await invoke('get_settings'));
+    await refreshKeys();
+  } catch (e) { log('初始化失败：' + e); }
+})();
+</script>
+</body>
+</html>

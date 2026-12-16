@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>确认操作</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin: 0; padding: 16px; font: 14px/1.6 "Segoe UI", system-ui, sans-serif; background: #16181d; color: #e6e8ec; }
+  h1 { font-size: 15px; margin: 0 0 10px; }
+  #summary { padding: 10px; border-radius: 6px; background: #1d2026; border: 1px solid #2c313a; white-space: pre-wrap; min-height: 40px; }
+  #countdown { margin: 10px 0; color: #d6a94a; }
+  .row { display: flex; gap: 10px; }
+  button { flex: 1; padding: 9px; border-radius: 6px; border: 1px solid #2c313a; background: #262b33; color: inherit; font: inherit; cursor: pointer; }
+  button.primary { background: #2f6fde; border-color: #2f6fde; }
+</style>
+</head>
+<body>
+<h1>这一步需要你确认</h1>
+<div id="summary">（没有待确认的操作）</div>
+<div id="countdown"></div>
+<div class="row">
+  <button id="deny">拒绝</button>
+  <button id="approve" class="primary">批准</button>
+</div>
+
+<script>
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+const win = window.__TAURI__.window.getCurrentWindow();
+let timer = null;
+
+function show(payload) {
+  if (!payload) return;
+  document.getElementById('summary').textContent = payload.summary || '';
+  clearInterval(timer);
+  let left = Math.max(1, Math.round(payload.countdown_s || 30));
+  const el = document.getElementById('countdown');
+  el.textContent = `${left} 秒后自动拒绝`;
+  timer = setInterval(async () => {
+    left -= 1;
+    el.textContent = `${left} 秒后自动拒绝`;
+    if (left <= 0) { clearInterval(timer); await answer(false); }
+  }, 1000);
+}
+
+async function answer(approved) {
+  clearInterval(timer);
+  try { await invoke('confirm_reply', { approved }); } catch (e) { console.error(e); }
+  document.getElementById('summary').textContent = approved ? '已批准' : '已拒绝';
+  document.getElementById('countdown').textContent = '';
+  try { await win.hide(); } catch (e) { console.error(e); }
+}
+
+document.getElementById('approve').onclick = () => answer(true);
+document.getElementById('deny').onclick = () => answer(false);
+
+listen('confirm', (e) => show(e.payload));
+(async () => {
+  try { show(await invoke('pending_confirm')); } catch (e) { console.error(e); }
+})();
+</script>
+</body>
+</html>

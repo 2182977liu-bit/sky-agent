@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>sky-agent overlay</title>
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+  canvas { position: fixed; left: 0; top: 0; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const items = [];
+let origin = [0, 0];
+
+const COLORS = {
+  red: '#ff5a52', orange: '#ff9a3d', yellow: '#ffd23d', green: '#3ddc84', mint: '#5fe3c0',
+  teal: '#2fc4b2', cyan: '#3dd6f5', blue: '#4285ff', indigo: '#5b6cff', purple: '#a05cff',
+  pink: '#ff6fb5', brown: '#a97142', gray: '#9aa3b2', grey: '#9aa3b2', white: '#ffffff', black: '#000000',
+};
+const color = (c) => (c && COLORS[c.toLowerCase()]) || c || '#4285ff';
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(window.innerWidth * dpr);
+  canvas.height = Math.round(window.innerHeight * dpr);
+  canvas.style.width = window.innerWidth + 'px';
+  canvas.style.height = window.innerHeight + 'px';
+}
+window.addEventListener('resize', resize);
+resize();
+
+const X = (v) => v - origin[0];
+const Y = (v) => v - origin[1];
+const dpr = () => window.devicePixelRatio || 1;
+
+function text(t, x, y, size, fill) {
+  ctx.font = `${Math.round(size * dpr())}px "Segoe UI", system-ui, sans-serif`;
+  ctx.textBaseline = 'top';
+  const w = ctx.measureText(t).width;
+  const pad = 6 * dpr();
+  ctx.fillStyle = 'rgba(20,22,26,0.88)';
+  ctx.fillRect(x - pad, y - pad, w + pad * 2, size * dpr() + pad * 2);
+  ctx.fillStyle = fill;
+  ctx.fillText(t, x, y);
+}
+
+function arrowhead(x1, y1, x2, y2, c) {
+  const a = Math.atan2(y2 - y1, x2 - x1);
+  const len = 14 * dpr();
+  ctx.beginPath();
+  ctx.moveTo(x2, y2);
+  ctx.lineTo(x2 - len * Math.cos(a - 0.4), y2 - len * Math.sin(a - 0.4));
+  ctx.lineTo(x2 - len * Math.cos(a + 0.4), y2 - len * Math.sin(a + 0.4));
+  ctx.closePath();
+  ctx.fillStyle = c;
+  ctx.fill();
+}
+
+function drawItem(it) {
+  const c = color(it.color);
+  const w = (it.width || 3) * dpr();
+  ctx.lineWidth = w;
+  ctx.strokeStyle = c;
+  ctx.fillStyle = c;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
+  switch (it.verb) {
+    case 'box': {
+      const [x, y, rw, rh] = it.rect;
+      ctx.strokeRect(X(x), Y(y), rw, rh);
+      if (it.text) text(it.text, X(x), Y(y) + rh + 6 * dpr(), 13, '#ffffff');
+      break;
+    }
+    case 'highlight': {
+      const [x, y, rw, rh] = it.rect;
+      ctx.globalAlpha = 0.22;
+      ctx.fillRect(X(x), Y(y), rw, rh);
+      ctx.globalAlpha = 1;
+      ctx.strokeRect(X(x), Y(y), rw, rh);
+      if (it.text) text(it.text, X(x), Y(y) + rh + 6 * dpr(), 13, '#ffffff');
+      break;
+    }
+    case 'ellipse': {
+      const [x, y, rw, rh] = it.rect;
+      ctx.beginPath();
+      ctx.ellipse(X(x) + rw / 2, Y(y) + rh / 2, rw / 2, rh / 2, 0, 0, Math.PI * 2);
+      ctx.stroke();
+      if (it.text) text(it.text, X(x), Y(y) + rh + 6 * dpr(), 13, '#ffffff');
+      break;
+    }
+    case 'circle': {
+      const [cx, cy] = it.center;
+      ctx.beginPath();
+      ctx.arc(X(cx), Y(cy), it.radius, 0, Math.PI * 2);
+      ctx.stroke();
+      if (it.text) text(it.text, X(cx) + it.radius + 6 * dpr(), Y(cy) - 8 * dpr(), 13, '#ffffff');
+      break;
+    }
+    case 'line':
+    case 'arrow': {
+      const [[x1, y1], [x2, y2]] = it.points;
+      ctx.beginPath();
+      ctx.moveTo(X(x1), Y(y1));
+      ctx.lineTo(X(x2), Y(y2));
+      ctx.stroke();
+      if (it.verb === 'arrow') arrowhead(X(x1), Y(y1), X(x2), Y(y2), c);
+      if (it.text) text(it.text, X(x2) + 8 * dpr(), Y(y2) + 8 * dpr(), 13, '#ffffff');
+      break;
+    }
+    case 'stroke':
+    case 'pen':
+    case 'marker': {
+      if (it.verb === 'marker') { ctx.globalAlpha = 0.4; ctx.lineWidth = w * 3; }
+      ctx.beginPath();
+      it.points.forEach(([px, py], i) => (i ? ctx.lineTo(X(px), Y(py)) : ctx.moveTo(X(px), Y(py))));
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+      break;
+    }
+    case 'step': {
+      const [px, py] = it.point;
+      const r = 13 * dpr();
+      ctx.beginPath();
+      ctx.arc(X(px), Y(py), r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#101216';
+      ctx.font = `bold ${Math.round(14 * dpr())}px "Segoe UI", system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(String(it.k), X(px), Y(py));
+      ctx.textAlign = 'left';
+      break;
+    }
+    case 'label':
+    case 'text': {
+      const [px, py] = it.point;
+      text(it.text || '', X(px), Y(py), 13, '#ffffff');
+      break;
+    }
+    case 'card': {
+      const [px, py] = it.point;
+      text(it.text || '', X(px), Y(py), 14, '#ffffff');
+      break;
+    }
+    case 'answer': {
+      const px = it.point ? X(it.point[0]) : canvas.width / 2;
+      const py = it.point ? Y(it.point[1]) : canvas.height / 3;
+      text(it.text || '', px, py, 15, '#ffffff');
+      break;
+    }
+  }
+}
+
+function redraw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const now = Date.now();
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].expires && items[i].expires < now) { items.splice(i, 1); continue; }
+    drawItem(items[i]);
+  }
+  requestAnimationFrame(redraw);
+}
+requestAnimationFrame(redraw);
+
+listen('draw', (e) => {
+  const it = e.payload;
+  if (it.origin) origin = it.origin;
+  // 同 @id 替换；不带 keep 的画几秒就消失。
+  if (it.id) {
+    const i = items.findIndex((x) => x.id === it.id);
+    if (i >= 0) items.splice(i, 1);
+  }
+  it.expires = it.keep ? 0 : Date.now() + 4000;
+  items.push(it);
+});
+
+listen('draw-erase', (e) => {
+  const i = items.findIndex((x) => x.id === e.payload.id);
+  if (i >= 0) items.splice(i, 1);
+});
+
+listen('draw-clear', () => { items.length = 0; });
+
+listen('ink', (e) => {
+  const { shape, params } = e.payload;
+  if (shape === 'clear') { items.length = 0; return; }
+  items.push({ verb: shape === 'rect' ? 'box' : shape, rect: params && params.x !== undefined
+    ? [params.x, params.y, params.w, params.h]
+    : undefined, points: params && params.points, center: params && params.x !== undefined ? [params.x, params.y] : undefined,
+    radius: 16, color: params && params.color, expires: Date.now() + 1500 });
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    items.length = 0;
+    invoke('draw_event', { kind: 'cleared' }).catch(() => {});
+  }
+});
+</script>
+</body>
+</html>
