@@ -1,0 +1,5 @@
+
+FullName                                                                                            Length
+--------                                                                                            ------
+D:\a\sky-agent\sky-agent\build\app-tauri\target\release\bundle\nsis\sky-agent_0.1.0_x64-setup.exe 28049925
+
