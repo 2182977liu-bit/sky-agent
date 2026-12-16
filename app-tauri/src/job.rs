@@ -10,9 +10,16 @@ use std::process::Child;
 
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
 use windows_sys::Win32::System::JobObjects::{
-    AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
+    AssignProcessToJobObject, JobObjectExtendedLimitInformation,
     SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
 };
+
+// windows-sys 0.59 把 CreateJobObjectW 藏在额外 feature 后面；直接声明 kernel32 导出，
+// 签名与 Windows SDK 一致（SECURITY_ATTRIBUTES* + PCWSTR），避免 feature 猜谜。
+#[link(name = "kernel32")]
+extern "system" {
+    fn CreateJobObjectW(lpjobattributes: *const core::ffi::c_void, lpname: *const u16) -> HANDLE;
+}
 
 pub struct Job(HANDLE);
 
