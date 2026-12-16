@@ -1,9 +1,13 @@
 name: build-windows
 
-# 每次改到影响 Windows 版的文件就自动出一个安装包：
-# - 把 brain 运行时（内嵌 Python + 依赖 + freefall）塞进 app-tauri/brain-runtime
-# - tauri build --bundles nsis 生成单文件安装程序
-# - 安装包挂到 Releases（tag: build-<run_number>），也留一份 Actions artifact
+# 自动出 Windows 安装包，不需要仓库里有完整上游源码：
+# 1. checkout 本仓库（增量：新增文件 + patches/）
+# 2. checkout 上游 freefall，固定到与本地工程一致的 commit
+# 3. 上游树 + 本仓库文件覆盖 + git apply patches/ 组装出完整源码（build/）
+# 4. 组装内置 brain 运行时（内嵌 Python + 哈希锁定依赖 + freefall）
+# 5. tauri build --bundles nsis 出单文件安装程序
+# 6. 安装包挂到 Releases（tag: build-<run_number>），并留一份 Actions artifact
+# 无论成功失败，日志和 status.json 都推到 ci-logs 分支，方便远端读日志修错。
 
 on:
   push:
@@ -12,7 +16,7 @@ on:
       - "app-tauri/**"
       - "clients/**"
       - "src/**"
-      - "protocol/**"
+      - "patches/**"
       - "packaging/**"
       - "scripts/**"
       - "pyproject.toml"
@@ -26,6 +30,12 @@ concurrency:
   group: build-windows-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # 与本地 E:\project\doubao\sky 的上游快照逐字节一致的 commit（2026-12-16 10:59 UTC）。
+  # 之后的上游提交改了 protocol/brain.rs（owner_nonce/owner_proof）和 loop.py，
+  # 与本仓库的补丁不兼容，所以固定在这里。
+  UPSTREAM_REF: 6066e577444ff92e4ec599dcc36925b476e09cd6
+
 jobs:
   windows:
     runs-on: windows-latest
@@ -33,7 +43,21 @@ jobs:
       run:
         shell: pwsh
     steps:
-      - uses: actions/checkout@v4
+      - name: Keep LF in checkouts (patches are LF)
+        run: git config --global core.autocrlf false
+
+      - name: Checkout this repo (increment)
+        uses: actions/checkout@v4
+        with:
+          path: sky
+
+      - name: Checkout upstream freefall (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: walidboulanouar/freefall
+          ref: ${{ env.UPSTREAM_REF }}
+          path: upstream
+          fetch-depth: 1
 
       - name: Python 3.13 (host, same minor as the embeddable one)
         uses: actions/setup-python@v5
@@ -43,40 +67,83 @@ jobs:
       - name: Rust stable
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache cargo
-        uses: actions/cache@v4
+      - name: Cache cargo (also on failure, so fix-and-rerun is fast)
+        uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            clients/target
-            app-tauri/target
-          key: cargo-${{ runner.os }}-${{ hashFiles('clients/Cargo.lock', 'app-tauri/Cargo.toml') }}
-          restore-keys: cargo-${{ runner.os }}-
+          workspaces: |
+            build/clients -> target
+            build/app-tauri -> target
+          cache-on-failure: true
+
+      - name: Assemble full source (upstream + our files + patches)
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $ws = $env:GITHUB_WORKSPACE
+          New-Item -ItemType Directory -Force -Path "$ws/build", "$ws/ci-logs" | Out-Null
+          $log = "$ws/ci-logs/assemble.log"
+          robocopy "$ws/upstream" "$ws/build" /E /XD .git /NFL /NDL /NJH /NJS /NP | Out-Null
+          if ($LASTEXITCODE -ge 8) { "robocopy upstream failed: $LASTEXITCODE" | Set-Content $log; exit 1 }
+          robocopy "$ws/sky" "$ws/build" /E /XD .git /NFL /NDL /NJH /NJS /NP | Out-Null
+          if ($LASTEXITCODE -ge 8) { "robocopy overlay failed: $LASTEXITCODE" | Set-Content $log; exit 1 }
+          $fail = 0
+          Get-ChildItem "$ws/sky/patches/*.patch" | Sort-Object Name | ForEach-Object {
+            "== $($_.Name)" | Tee-Object -FilePath $log -Append
+            git -C "$ws/build" apply --check -p1 $_.FullName 2>&1 | Tee-Object -FilePath $log -Append
+            if ($LASTEXITCODE -eq 0) {
+              git -C "$ws/build" apply --verbose -p1 $_.FullName 2>&1 | Tee-Object -FilePath $log -Append
+              if ($LASTEXITCODE -ne 0) { $fail = 1 }
+            } else {
+              # 仓库若已是打过补丁的全量树：反向 --check 通过即视为已应用，跳过。
+              git -C "$ws/build" apply --reverse --check -p1 $_.FullName 2>&1 | Tee-Object -FilePath $log -Append
+              if ($LASTEXITCODE -eq 0) { "already applied, skip" | Tee-Object -FilePath $log -Append }
+              else { "patch does not fit" | Tee-Object -FilePath $log -Append; $fail = 1 }
+            }
+          }
+          "assemble done (fail=$fail)" | Tee-Object -FilePath $log -Append
+          exit $fail
 
       - name: Stage bundled brain runtime
-        run: pwsh -NoProfile -File packaging/stage-brain.ps1 -HostPython python
-
-      - name: Make square app icon (.ico) from icon.png
         run: |
-          python -m pip install --disable-pip-version-check --no-cache-dir "pillow==13.0.0"
-          python packaging/make-icons.py
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          pwsh -NoProfile -File "$env:GITHUB_WORKSPACE/build/packaging/stage-brain.ps1" -HostPython python 2>&1 |
+            Tee-Object -FilePath "$env:GITHUB_WORKSPACE/ci-logs/stage-brain.log"
+          exit $LASTEXITCODE
+
+      - name: Make square app icon (.ico)
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $log = "$env:GITHUB_WORKSPACE/ci-logs/icons.log"
+          python -m pip install --disable-pip-version-check --no-cache-dir "pillow==13.0.0" 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python "$env:GITHUB_WORKSPACE/build/packaging/make-icons.py" 2>&1 | Tee-Object -FilePath $log -Append
+          exit $LASTEXITCODE
 
       - name: Install Tauri CLI
         run: npm install -g "@tauri-apps/cli@^2"
 
       - name: Build NSIS installer
-        working-directory: app-tauri
-        run: tauri build --bundles nsis
+        working-directory: build/app-tauri
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          tauri build --bundles nsis 2>&1 |
+            Tee-Object -FilePath "$env:GITHUB_WORKSPACE/ci-logs/tauri-build.log"
+          exit $LASTEXITCODE
 
       - name: List installer
-        run: Get-ChildItem -Recurse -File app-tauri/target/release/bundle/nsis | Select-Object FullName, Length
+        run: |
+          Get-ChildItem -Recurse -File "$env:GITHUB_WORKSPACE/build/app-tauri/target/release/bundle/nsis" |
+            Select-Object FullName, Length |
+            Tee-Object -FilePath "$env:GITHUB_WORKSPACE/ci-logs/installer.txt"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: sky-agent-windows-installer
-          path: app-tauri/target/release/bundle/nsis/*.exe
+          path: build/app-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
 
       - name: Publish to Releases
@@ -89,4 +156,29 @@ jobs:
             自动构建的 Windows 安装包（未签名，SmartScreen 可能提示“更多信息 → 仍要运行”）。
             下载下面的 `*-setup.exe` 双击安装即可，安装版自带 brain 运行时，不需要装 Python 或敲命令。
           prerelease: true
-          files: app-tauri/target/release/bundle/nsis/*.exe
+          files: build/app-tauri/target/release/bundle/nsis/*.exe
+
+      - name: Report status and logs to ci-logs branch
+        if: always()
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $ws = $env:GITHUB_WORKSPACE
+          New-Item -ItemType Directory -Force -Path "$ws/ci-logs" | Out-Null
+          @{
+            run = $env:GITHUB_RUN_NUMBER
+            sha = $env:GITHUB_SHA
+            status = '${{ job.status }}'
+            upstream = $env:UPSTREAM_REF
+            at = (Get-Date -Format o)
+          } | ConvertTo-Json | Set-Content "$ws/ci-logs/status.json"
+          Push-Location "$ws/sky"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan ci-logs
+          git rm -rf --quiet .
+          Copy-Item "$ws/ci-logs/*" . -Recurse -Force
+          git add -A
+          git commit -m "ci: run $env:GITHUB_RUN_NUMBER (${{ job.status }})"
+          git push -f origin ci-logs
+          Pop-Location
