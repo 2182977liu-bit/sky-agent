@@ -23,7 +23,7 @@ Windows 上的语音 + 屏幕智能体：Tauri 2 壳 + freefall 的客户端核�
 4. 打开 Sky Agent，跟着首次引导选模型（Demo 免 key / ChatGPT 订阅 / Claude 订阅 / API key / 本机 Ollama），
    点“完成，开始使用”，再点“开始”。高级设置默认折叠在下面，平时不用碰。
 
-运行时文件：`%APPDATA%\sky-agent\settings.json`、`%APPDATA%\sky-agent\brain.log`；API key 存 Windows 凭据管理器（服务名 `sky-agent`）。
+运行时文件：`%APPDATA%\dev.sky.agent\settings.json`、`%APPDATA%\dev.sky.agent\brain.log`；API key 存 Windows 凭据管理器（服务名 `sky-agent`）。
 
 ## 自动出包（GitHub Actions，自组装上游源码）
 

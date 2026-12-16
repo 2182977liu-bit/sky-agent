@@ -2,32 +2,23 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "sky-agent",
   "version": "0.1.0",
-  "identifier": "com.sky.agent",
+  "identifier": "dev.sky.agent",
   "build": {
-    "frontendDist": "ui"
+    "frontendDist": "./ui"
   },
   "app": {
     "withGlobalTauri": true,
-    "windows": [
-      {
-        "label": "main",
-        "title": "Sky Agent",
-        "width": 420,
-        "height": 560,
-        "minWidth": 360,
-        "minHeight": 420,
-        "resizable": true,
-        "visible": true
-      }
-    ],
+    "windows": [],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"
+      "csp": null
     }
   },
   "bundle": {
     "active": true,
     "targets": ["nsis"],
     "icon": ["icons/icon.ico"],
+    "publisher": "sky-agent",
+    "shortDescription": "Windows 语音 + 屏幕智能体",
     "resources": {
       "brain-runtime/": "brain/"
     },
