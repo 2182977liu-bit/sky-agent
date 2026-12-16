@@ -5,17 +5,32 @@
 <title>确认操作</title>
 <style>
   :root { color-scheme: dark; }
-  body { margin: 0; padding: 16px; font: 14px/1.6 "Segoe UI", system-ui, sans-serif; background: #16181d; color: #e6e8ec; }
-  h1 { font-size: 15px; margin: 0 0 10px; }
-  #summary { padding: 10px; border-radius: 6px; background: #1d2026; border: 1px solid #2c313a; white-space: pre-wrap; min-height: 40px; }
-  #countdown { margin: 10px 0; color: #d6a94a; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 16px; font: 13px/1.6 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    background: #0e1116; color: #e8ecf3;
+  }
+  .head { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+  .badge {
+    width: 22px; height: 22px; border-radius: 7px; flex: none;
+    background: linear-gradient(135deg, #e2b04a, #e06060);
+  }
+  h1 { font-size: 14px; margin: 0; font-weight: 650; }
+  #summary {
+    padding: 10px 12px; border-radius: 10px; background: #151a22; border: 1px solid #262e3a;
+    white-space: pre-wrap; min-height: 56px; font-size: 12px; word-break: break-all;
+  }
+  #countdown { margin: 10px 0; color: #e2b04a; font-size: 12px; }
   .row { display: flex; gap: 10px; }
-  button { flex: 1; padding: 9px; border-radius: 6px; border: 1px solid #2c313a; background: #262b33; color: inherit; font: inherit; cursor: pointer; }
-  button.primary { background: #2f6fde; border-color: #2f6fde; }
+  button {
+    flex: 1; padding: 10px; border-radius: 9px; border: 1px solid #262e3a;
+    background: #1a212b; color: inherit; font: inherit; font-weight: 600; cursor: pointer;
+  }
+  button.primary { background: linear-gradient(135deg, #3d7bfd, #38b6d8); border: none; color: #fff; }
 </style>
 </head>
 <body>
-<h1>这一步需要你确认</h1>
+<div class="head"><div class="badge"></div><h1>这一步需要你确认</h1></div>
 <div id="summary">（没有待确认的操作）</div>
 <div id="countdown"></div>
 <div class="row">

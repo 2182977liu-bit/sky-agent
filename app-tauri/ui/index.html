@@ -4,68 +4,198 @@
 <meta charset="utf-8">
 <title>Sky Agent</title>
 <style>
-  :root { color-scheme: dark; }
+  :root {
+    color-scheme: dark;
+    --bg: #0e1116; --panel: #151a22; --panel2: #1a212b; --line: #262e3a;
+    --txt: #e8ecf3; --dim: #8b96a8; --dim2: #6b7688;
+    --acc: #4f8cff; --acc2: #37d3c0; --ok: #46c07a; --warn: #e2b04a; --bad: #e06060;
+    --r: 12px;
+  }
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 16px; font: 13px/1.55 "Segoe UI", system-ui, sans-serif; background: #16181d; color: #e6e8ec; }
-  h1 { font-size: 16px; margin: 0; }
-  h2 { font-size: 12px; margin: 16px 0 6px; color: #9aa3b2; font-weight: 600; letter-spacing: .04em; }
-  .head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
-  .sub { color: #7c8594; font-size: 12px; }
-  label { display: block; margin: 6px 0 2px; color: #9aa3b2; }
-  input, select, textarea { width: 100%; padding: 7px 9px; border-radius: 6px; border: 1px solid #2c313a; background: #1d2026; color: inherit; font: inherit; }
-  textarea { min-height: 64px; resize: vertical; }
-  .row { display: flex; gap: 8px; align-items: center; }
-  .row > * { flex: 1; }
-  .check { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
-  .check input { width: auto; flex: none; }
-  .check label { margin: 0; color: inherit; }
-  button { padding: 8px 12px; border-radius: 6px; border: 1px solid #2c313a; background: #262b33; color: inherit; font: inherit; cursor: pointer; }
-  button.primary { background: #2f6fde; border-color: #2f6fde; }
-  button.danger { background: #7a2b2b; border-color: #7a2b2b; }
-  button:disabled { opacity: .5; cursor: default; }
-  button.wide { width: 100%; padding: 10px; font-size: 14px; }
-  #status { padding: 7px 9px; border-radius: 6px; background: #1d2026; border: 1px solid #2c313a; white-space: pre-wrap; margin-bottom: 10px; }
-  #log { height: 150px; overflow: auto; font: 11px/1.5 ui-monospace, Consolas, monospace; background: #111317; border: 1px solid #2c313a; border-radius: 6px; padding: 6px 8px; white-space: pre-wrap; }
-  .hint { color: #7c8594; font-size: 11px; margin-top: 4px; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--txt);
+    font: 13px/1.6 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    display: flex; flex-direction: column;
+  }
+  ::-webkit-scrollbar { width: 8px; height: 8px; }
+  ::-webkit-scrollbar-thumb { background: #2a3340; border-radius: 8px; }
+  [hidden] { display: none !important; }
+
+  header {
+    display: flex; align-items: center; gap: 10px; padding: 12px 14px;
+    border-bottom: 1px solid var(--line);
+    background: linear-gradient(180deg, #161c26, #12161d);
+    position: sticky; top: 0; z-index: 5;
+  }
+  .logo {
+    width: 26px; height: 26px; border-radius: 8px; flex: none;
+    background: conic-gradient(from 210deg, var(--acc), var(--acc2), var(--acc));
+    box-shadow: 0 0 14px #4f8cff55;
+  }
+  header h1 { font-size: 15px; margin: 0; font-weight: 650; letter-spacing: .01em; }
+  .chip {
+    font-size: 11px; color: var(--dim); border: 1px solid var(--line);
+    padding: 2px 8px; border-radius: 999px; background: #121722; white-space: nowrap;
+  }
+  .chip.ok { color: var(--ok); border-color: #2b4a37; }
+  .spacer { flex: 1; }
+  .iconbtn {
+    border: 1px solid var(--line); background: var(--panel); color: var(--dim);
+    width: 28px; height: 28px; border-radius: 8px; cursor: pointer; font-size: 14px; line-height: 1;
+  }
+  .iconbtn:hover { color: var(--txt); border-color: #354052; }
+
+  main { flex: 1; overflow: auto; padding: 12px 14px 16px; }
+
+  .statusbar {
+    display: flex; align-items: center; gap: 8px; padding: 8px 10px; margin-bottom: 10px;
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--r);
+    font-size: 12px; color: var(--dim); min-height: 36px;
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim2); flex: none; }
+  .dot.run { background: var(--ok); box-shadow: 0 0 8px #46c07a88; }
+  .dot.err { background: var(--bad); }
+  .dot.wait { background: var(--warn); }
+  #status { white-space: pre-wrap; word-break: break-all; }
+
+  .seg { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-bottom: 10px; }
+  .seg button {
+    padding: 7px 4px; border-radius: 9px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--dim); cursor: pointer; font: inherit; font-size: 12px;
+  }
+  .seg button.on { background: #1c2a44; border-color: #33507e; color: #bcd4ff; font-weight: 600; }
+  .hint { color: var(--dim2); font-size: 11px; margin: 4px 0 10px; }
+
+  .composer {
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--r);
+    padding: 10px; margin-bottom: 12px;
+  }
+  textarea {
+    width: 100%; min-height: 58px; resize: vertical; border: 1px solid var(--line);
+    background: #10151d; color: var(--txt); border-radius: 9px; padding: 8px 10px; font: inherit;
+  }
+  textarea:focus, input:focus, select:focus { outline: 1px solid #33507e; }
+  .btnrow { display: flex; gap: 8px; margin-top: 8px; }
+  button.act {
+    flex: 1; padding: 9px 10px; border-radius: 9px; border: 1px solid var(--line);
+    background: var(--panel2); color: var(--txt); cursor: pointer; font: inherit; font-weight: 600;
+  }
+  button.act.primary { background: linear-gradient(135deg, #3d7bfd, #38b6d8); border: none; color: #fff; }
+  button.act.danger { background: #3a2226; border-color: #5c3038; color: #f0b3b3; }
+  button.act:disabled { opacity: .45; cursor: default; }
+  button.act.talk.on { background: #23402f; border-color: #356247; color: #bfe8cd; }
+
+  h2.sec {
+    font-size: 11px; letter-spacing: .08em; color: var(--dim2); font-weight: 700;
+    margin: 14px 0 6px; text-transform: uppercase;
+  }
+  .feed { display: flex; flex-direction: column; gap: 6px; }
+  .item {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+    padding: 7px 10px; font-size: 12px;
+  }
+  .item.say { border-left: 3px solid var(--acc2); }
+  .item.task { border-left: 3px solid var(--acc); }
+  .item.err { border-left: 3px solid var(--bad); color: #f0c9c9; }
+  .item .t { color: var(--dim2); font-size: 10px; }
+  .empty { color: var(--dim2); font-size: 12px; padding: 6px 2px; }
+
+  details.box { border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); margin-top: 10px; }
+  details.box > summary {
+    cursor: pointer; padding: 9px 12px; color: var(--dim); font-size: 12px; font-weight: 600;
+    list-style: none; display: flex; align-items: center; gap: 8px;
+  }
+  details.box > summary::before { content: "▸"; color: var(--dim2); transition: transform .15s; }
+  details.box[open] > summary::before { transform: rotate(90deg); }
+  .body { padding: 0 12px 12px; }
+  label.f { display: block; margin: 8px 0 3px; color: var(--dim); font-size: 12px; }
+  input[type=text], input[type=password], input[type=number], select {
+    width: 100%; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--line);
+    background: #10151d; color: var(--txt); font: inherit;
+  }
+  .check { display: flex; gap: 8px; align-items: center; margin: 8px 0; font-size: 12px; }
+  .check input { width: auto; accent-color: var(--acc); }
+  .row2 { display: flex; gap: 8px; }
+  .row2 > * { flex: 1; }
+  #log {
+    height: 160px; overflow: auto; font: 11px/1.55 ui-monospace, Consolas, monospace;
+    background: #0b0f14; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px;
+    white-space: pre-wrap; color: #9fb0c6;
+  }
   .keys { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center; }
   .keys input { grid-column: 1 / span 2; }
-  .ok { color: #5fbf7f; }
-  .warn { color: #e0a040; }
-  .card { display: flex; gap: 8px; align-items: flex-start; padding: 9px 10px; margin: 6px 0; border: 1px solid #2c313a; border-radius: 8px; background: #1b1e24; cursor: pointer; }
-  .card input { width: auto; margin-top: 2px; flex: none; }
-  .card b { display: block; font-weight: 600; }
-  .card span { color: #8b94a3; font-size: 11px; }
-  .card.on { border-color: #2f6fde; background: #1b2433; }
-  details { margin-top: 14px; border: 1px solid #262a32; border-radius: 8px; padding: 6px 10px; }
-  summary { cursor: pointer; color: #9aa3b2; font-size: 12px; padding: 2px 0; }
+  .ok { color: var(--ok); } .warn { color: var(--warn); }
+  code { background: #10151d; border: 1px solid var(--line); border-radius: 5px; padding: 0 4px; font-size: 11px; }
+
+  .mcpbox { background: #10151d; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; margin-top: 6px; }
+  .mcpbox .kv { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
+  .mcpbox .kv span { flex: 1; font: 11px ui-monospace, Consolas, monospace; color: #bcd4ff; word-break: break-all; }
+  .mini { border: 1px solid var(--line); background: var(--panel2); color: var(--dim); border-radius: 7px; padding: 3px 8px; cursor: pointer; font-size: 11px; }
+
+  /* 引导 */
+  .hero { padding: 6px 2px 12px; }
+  .hero b { font-size: 17px; display: block; margin-bottom: 4px; }
+  .hero span { color: var(--dim); font-size: 12px; }
+  .cards { display: flex; flex-direction: column; gap: 8px; }
+  .card {
+    display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px;
+    border: 1px solid var(--line); border-radius: var(--r); background: var(--panel); cursor: pointer;
+  }
+  .card input { width: auto; margin-top: 3px; accent-color: var(--acc); flex: none; }
+  .card b { display: block; font-weight: 600; font-size: 13px; }
+  .card span { color: var(--dim); font-size: 11px; }
+  .card.on { border-color: #33507e; background: #16233a; }
+  .wide { width: 100%; padding: 11px; font-size: 14px; margin-top: 12px; }
   .gap { height: 8px; }
-  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
 
-<div class="head">
+<header>
+  <div class="logo"></div>
   <h1>Sky Agent</h1>
-  <span class="sub" id="rt"></span>
-</div>
+  <span class="chip" id="rt">运行时…</span>
+  <span class="chip" id="mcpChip" hidden>MCP</span>
+  <div class="spacer"></div>
+  <button class="iconbtn" id="gear" title="设置">⚙</button>
+</header>
 
+<main>
 <!-- ============ 首次打开：引导 ============ -->
 <section id="onboard" hidden>
-  <div class="sub" style="margin-bottom:10px">先选它用哪个模型。只需要选一次，之后随时可以在“高级设置”里改。</div>
+  <div class="hero">
+    <b>先选它用哪个模型</b>
+    <span>只选一次，之后在设置里随时换。不装依赖、不敲命令。</span>
+  </div>
+  <div class="cards">
+    <label class="card"><input type="radio" name="src" value="demo" checked>
+      <div><b>Demo（免 key，先试试）</b><span>内置脚本模型，不联网、不花钱，只演练不动手。</span></div></label>
+    <label class="card"><input type="radio" name="src" value="ark">
+      <div><b>豆包订阅（方舟 Coding Plan）</b><span>粘贴订阅 API key，用 doubao-seed 视觉模型看屏幕规划。key 存 Windows 凭据管理器。</span></div></label>
+    <label class="card"><input type="radio" name="src" value="chatgpt">
+      <div><b>ChatGPT 订阅</b><span>复用本机已登录的 Codex CLI（需先装好并 codex login）。</span></div></label>
+    <label class="card"><input type="radio" name="src" value="claudecode">
+      <div><b>Claude 订阅</b><span>复用本机已登录的 Claude Code CLI。是否合乎条款请自行判断。</span></div></label>
+    <label class="card"><input type="radio" name="src" value="apikey">
+      <div><b>其它 API key</b><span>OpenRouter / OpenAI / Anthropic / Gemini / DeepSeek。</span></div></label>
+    <label class="card"><input type="radio" name="src" value="ollama">
+      <div><b>本机 Ollama</b><span>模型全在本地跑，不上云（需已装 Ollama 并拉过视觉模型）。</span></div></label>
+  </div>
 
-  <label class="card"><input type="radio" name="src" value="demo" checked>
-    <div><b>Demo（免 key，先试试）</b><span>内置脚本模型，不联网、不花钱，只会演练。</span></div></label>
-  <label class="card"><input type="radio" name="src" value="chatgpt">
-    <div><b>ChatGPT 订阅</b><span>用本机已登录的 Codex CLI（需要先装好并 <code>codex login</code>）。</span></div></label>
-  <label class="card"><input type="radio" name="src" value="claudecode">
-    <div><b>Claude 订阅</b><span>用本机已登录的 Claude Code CLI（需要先装好并登录）。是否合乎条款请自己判断。</span></div></label>
-  <label class="card"><input type="radio" name="src" value="apikey">
-    <div><b>API key</b><span>OpenRouter / OpenAI / Anthropic / Gemini / DeepSeek，粘贴一个 key 即可，存进 Windows 凭据管理器。</span></div></label>
-  <label class="card"><input type="radio" name="src" value="ollama">
-    <div><b>本机 Ollama</b><span>模型全在本地跑，不发给云端（需要已装 Ollama 并拉过模型）。</span></div></label>
+  <div id="panel-ark" hidden>
+    <label class="f">模型</label>
+    <select id="obArkModel">
+      <option value="doubao-seed-2.1-pro">doubao-seed-2.1-pro（看屏幕推荐）</option>
+      <option value="ark-code-latest">ark-code-latest（订阅默认）</option>
+    </select>
+    <label class="f">Coding Plan API key</label>
+    <input id="obArkKey" type="password" placeholder="在方舟控制台 Coding Plan 页创建" autocomplete="off">
+    <div class="hint">走 <code>api/coding/v3</code> 订阅额度；不会走按量计费的 /api/v3。</div>
+  </div>
 
   <div id="panel-apikey" hidden>
-    <label>选厂商</label>
+    <label class="f">选厂商</label>
     <select id="obVendor">
       <option value="openrouter">OpenRouter（推荐，可换多家模型）</option>
       <option value="openai">OpenAI</option>
@@ -73,90 +203,105 @@
       <option value="gemini">Google Gemini</option>
       <option value="deepseek">DeepSeek</option>
     </select>
-    <label>粘贴 API key</label>
+    <label class="f">粘贴 API key</label>
     <input id="obKey" type="password" placeholder="sk-..." autocomplete="off">
     <div class="hint" id="obKeyHint"></div>
   </div>
 
   <div id="panel-ollama" hidden>
-    <label>模型名（<code>ollama list</code> 里看到的）</label>
-    <input id="obOllama" value="qwen2.5vl" placeholder="qwen2.5vl">
-    <div class="hint">会使用 <code>ollama:模型名</code>，不需要 key。</div>
+    <label class="f">模型名（ollama list 里看到的）</label>
+    <input id="obOllama" type="text" value="qwen2.5vl" placeholder="qwen2.5vl">
+    <div class="hint">使用 <code>ollama:模型名</code>，不需要 key。</div>
   </div>
 
   <div id="obMsg" class="hint"></div>
-  <div class="gap"></div>
-  <button id="obDone" class="primary wide">完成，开始使用</button>
+  <button id="obDone" class="act primary wide">完成，开始使用</button>
 </section>
 
 <!-- ============ 主界面 ============ -->
 <section id="main" hidden>
-  <div id="status">未连接</div>
+  <div class="statusbar"><span class="dot" id="dot"></span><span id="status">未连接</span></div>
 
-  <textarea id="text" placeholder="要它做什么？例如：打开记事本，输入 hello"></textarea>
-  <div class="row" style="margin-top:8px">
-    <button id="start" class="primary">开始</button>
-    <button id="stop" class="danger" disabled>停止</button>
+  <div class="seg" id="seg">
+    <button data-mode="dry-run">演练</button>
+    <button data-mode="guide">指点</button>
+    <button data-mode="background">后台</button>
+    <button data-mode="drive">真实操作</button>
   </div>
-  <div class="row" style="margin-top:8px">
-    <button id="send" disabled>发送</button>
-    <button id="talk" disabled>按住说话</button>
-  </div>
-
-  <label style="margin-top:12px">模式</label>
-  <select id="mode">
-    <option value="dry-run">演练（只计划，不动鼠标键盘）</option>
-    <option value="guide">指点（只讲解和画圈，不动手）</option>
-    <option value="background">后台（在绑定的应用里操作，不挪鼠标）</option>
-    <option value="drive">真实操作（用你的鼠标键盘，需同意）</option>
+  <select id="mode" hidden>
+    <option value="dry-run">演练</option><option value="guide">指点</option>
+    <option value="background">后台</option><option value="drive">真实操作</option>
   </select>
   <div class="check" id="driveRow" hidden><input type="checkbox" id="driveConsent"><label for="driveConsent">我同意真实操作我的鼠标键盘</label></div>
   <div class="hint" id="modeHint"></div>
 
-  <!-- 高级设置：默认折叠 -->
-  <details id="adv">
-    <summary>高级设置</summary>
-
-    <h2>模型</h2>
-    <label>provider</label>
-    <input id="provider" placeholder="openrouter:google/gemini-3.1-flash-lite">
-    <div class="hint">订阅类 <code>chatgpt</code> / <code>claudecode</code>；本地 <code>ollama:模型名</code>；API key 类 <code>openrouter:厂商/模型</code> 等；<code>fake:demo</code> 免 key 演练。</div>
-    <label>decider（快判模型）</label>
-    <input id="decider" placeholder="local 或 openai:gpt-6-luna">
-    <label>语音识别 stt</label>
-    <input id="stt" placeholder="openai:gpt-4o-mini-transcribe / deepseek:asr / whisper-local">
-    <label>stt 语言</label>
-    <input id="sttLanguage" placeholder="zh（留空自动）">
-
-    <h2>会话</h2>
-    <label>私有模式绑定应用（可执行名，留空为全屏）</label>
-    <input id="privateApp" placeholder="notepad">
-    <div class="check"><input type="checkbox" id="drawEnabled"><label for="drawEnabled">允许在屏幕上绘制（Guide 指点）</label></div>
-    <div class="row">
-      <button id="clearDraw">清空绘制</button>
+  <div class="composer">
+    <textarea id="text" placeholder="要它做什么？例如：打开记事本，输入 hello"></textarea>
+    <div class="btnrow">
+      <button id="start" class="act primary">开始</button>
+      <button id="stop" class="act danger" disabled>停止</button>
     </div>
+    <div class="btnrow">
+      <button id="send" class="act" disabled>发送</button>
+      <button id="talk" class="act talk" disabled>按住说话</button>
+    </div>
+  </div>
 
-    <h2>brain 运行时</h2>
-    <div class="check"><input type="checkbox" id="startBrain"><label for="startBrain">由本程序启动 brain（连接已有 brain 时取消）</label></div>
-    <label>Python（安装版已内置，留空即可）</label>
-    <input id="python" placeholder="安装版已内置，无需填写">
-    <label>端口</label>
-    <input id="brainPort" type="number" value="8765">
+  <h2 class="sec">它在做什么</h2>
+  <div class="feed" id="feed"><div class="empty">还没有动作。开始后这里会显示它的讲解、任务和报错。</div></div>
 
-    <h2>API key（存 Windows 凭据管理器）</h2>
-    <div id="keys" class="keys"></div>
-    <div class="hint">订阅类和本地模型不需要 key。填好一个就点保存。</div>
+  <details class="box" id="adv">
+    <summary>设置</summary>
+    <div class="body">
+      <h2 class="sec">模型</h2>
+      <label class="f">provider</label>
+      <input id="provider" type="text" placeholder="ark:doubao-seed-2.1-pro">
+      <div class="hint">豆包订阅 <code>ark:模型</code>；订阅 CLI <code>chatgpt</code> / <code>claudecode</code>；本地 <code>ollama:模型</code>；免 key <code>fake:demo</code>。</div>
+      <label class="f">decider（快判模型）</label>
+      <input id="decider" type="text" placeholder="local">
+      <label class="f">语音识别 stt</label>
+      <input id="stt" type="text" placeholder="留空不用语音识别">
+      <label class="f">stt 语言</label>
+      <input id="sttLanguage" type="text" placeholder="zh（留空自动）">
 
-    <div class="gap"></div>
-    <button id="save" class="primary wide">保存设置</button>
-    <div class="hint" id="saveMsg"></div>
+      <h2 class="sec">MCP 服务（让豆包/其它客户端控制它）</h2>
+      <div class="check"><input type="checkbox" id="mcpEnable"><label for="mcpEnable">开启本机 MCP 服务（仅 127.0.0.1）</label></div>
+      <div class="mcpbox" id="mcpBox" hidden>
+        <div class="kv"><span id="mcpUrl"></span><button class="mini" id="mcpCopyUrl">复制</button></div>
+        <div class="kv"><span id="mcpToken"></span><button class="mini" id="mcpCopyToken">复制</button></div>
+        <div class="hint" id="mcpState"></div>
+        <div class="hint">在 MCP 客户端里加 Streamable HTTP 服务器：URL 如上，请求头 <code>Authorization: Bearer &lt;token&gt;</code>。工具：observe / run_task / act / decide / stop 等。</div>
+      </div>
+
+      <h2 class="sec">会话与绘制</h2>
+      <label class="f">私有模式绑定应用（可执行名，留空为全屏）</label>
+      <input id="privateApp" type="text" placeholder="notepad">
+      <div class="check"><input type="checkbox" id="drawEnabled"><label for="drawEnabled">允许在屏幕上绘制（指点模式）</label></div>
+      <div class="row2"><button id="clearDraw" class="act">清空绘制</button></div>
+
+      <h2 class="sec">brain 运行时</h2>
+      <div class="check"><input type="checkbox" id="startBrain"><label for="startBrain">由本程序启动 brain（连接已有 brain 时取消）</label></div>
+      <label class="f">Python（安装版已内置，留空即可）</label>
+      <input id="python" type="text" placeholder="已内置，无需填写">
+      <label class="f">端口</label>
+      <input id="brainPort" type="number" value="8765">
+
+      <h2 class="sec">API key（存 Windows 凭据管理器）</h2>
+      <div id="keys" class="keys"></div>
+      <div class="hint">订阅 CLI 与本地模型不需要 key。填好一个点保存。</div>
+
+      <div class="gap"></div>
+      <button id="save" class="act primary wide">保存设置</button>
+      <div class="hint" id="saveMsg"></div>
+    </div>
   </details>
 
-  <details id="logBox">
+  <details class="box" id="logBox">
     <summary>运行日志</summary>
-    <div id="log"></div>
+    <div class="body"><div id="log"></div></div>
   </details>
 </section>
+</main>
 
 <script>
 const { invoke } = window.__TAURI__.core;
@@ -176,14 +321,30 @@ const VENDORS = {
 const MODE_HINTS = {
   'dry-run': '演练：只计划并展示它想做什么，不点击、不输入。',
   'guide': '指点：只讲解、在屏幕上画出来，不动手。',
-  'background': '后台：在“私有模式绑定应用”里操作，你的鼠标不用让位。',
-  'drive': '真实操作：真的动你的鼠标和键盘；按 Esc 两次可随时停止。',
+  'background': '后台：在绑定应用里操作，你的鼠标不用让位。',
+  'drive': '真实操作：真的动你的鼠标键盘；按 Esc 两次可随时停止。',
 };
 
 function log(line) {
   const el = $('log');
   el.textContent += line + '\n';
   el.scrollTop = el.scrollHeight;
+}
+function feed(kind, text, meta) {
+  const box = $('feed');
+  const empty = box.querySelector('.empty');
+  if (empty) empty.remove();
+  const div = document.createElement('div');
+  div.className = 'item ' + kind;
+  const t = document.createElement('div');
+  t.className = 't';
+  t.textContent = meta || new Date().toLocaleTimeString();
+  const b = document.createElement('div');
+  b.textContent = text;
+  div.appendChild(t); div.appendChild(b);
+  box.appendChild(div);
+  while (box.children.length > 60) box.removeChild(box.firstChild);
+  box.scrollIntoView({ block: 'end' });
 }
 
 function readSettings() {
@@ -202,7 +363,6 @@ function readSettings() {
     onboarded: true,
   };
 }
-
 function fillSettings(s) {
   $('provider').value = s.provider || '';
   $('decider').value = s.decider || '';
@@ -217,19 +377,22 @@ function fillSettings(s) {
   $('startBrain').checked = !!s.start_brain;
   syncMode();
 }
-
 function syncMode() {
   const m = $('mode').value;
   $('modeHint').textContent = MODE_HINTS[m] || '';
   $('driveRow').hidden = m !== 'drive';
+  document.querySelectorAll('#seg button').forEach((b) => b.classList.toggle('on', b.dataset.mode === m));
 }
+document.querySelectorAll('#seg button').forEach((b) => {
+  b.onclick = () => { $('mode').value = b.dataset.mode; syncMode(); if (settings && settings.onboarded) save(); };
+});
 
 async function save() {
   try {
     const s = readSettings();
     await invoke('save_settings', { settings: s });
     await invoke('set_draw_enabled', { enabled: s.draw_enabled });
-    settings = s;
+    settings = Object.assign({}, settings, s);
     $('saveMsg').textContent = '设置已保存';
     log('设置已保存');
     return s;
@@ -253,6 +416,7 @@ async function refreshKeys() {
     label.innerHTML = `<span class="${has ? 'ok' : ''}">${vendor}</span> <span class="hint">${env}</span>`;
     label.style.alignSelf = 'center';
     const btn = document.createElement('button');
+    btn.className = 'mini';
     btn.textContent = has ? '更新' : '保存';
     const input = document.createElement('input');
     input.type = 'password';
@@ -262,27 +426,50 @@ async function refreshKeys() {
       try { await invoke('save_key', { name: env, value: input.value }); input.value = ''; log(env + ' 已保存'); refreshKeys(); }
       catch (e) { log('保存密钥失败：' + e); }
     };
-    box.appendChild(label);
-    box.appendChild(btn);
-    box.appendChild(input);
+    box.appendChild(label); box.appendChild(btn); box.appendChild(input);
   }
 }
+
+// ---------- MCP ----------
+async function refreshMcp() {
+  try {
+    const st = await invoke('mcp_status');
+    $('mcpEnable').checked = !!st.enabled;
+    $('mcpBox').hidden = !st.enabled;
+    $('mcpChip').hidden = !st.enabled;
+    $('mcpChip').className = 'chip' + (st.running ? ' ok' : '');
+    $('mcpChip').textContent = st.running ? 'MCP 运行中' : 'MCP 未运行';
+    $('mcpUrl').textContent = st.url || '';
+    $('mcpToken').textContent = st.token || '';
+    $('mcpState').textContent = st.running ? '服务在跑，客户端可直接连。' : '已开启但进程没起来，看 mcp.log。';
+  } catch (e) { log('MCP 状态读取失败：' + e); }
+}
+$('mcpEnable').onchange = async () => {
+  try { await invoke('set_mcp', { enabled: $('mcpEnable').checked }); }
+  catch (e) { log('MCP 开关失败：' + e); }
+  refreshMcp();
+};
+function copyText(txt) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).catch(() => window.prompt('复制以下内容：', txt));
+  } else { window.prompt('复制以下内容：', txt); }
+}
+$('mcpCopyUrl').onclick = () => copyText($('mcpUrl').textContent);
+$('mcpCopyToken').onclick = () => copyText($('mcpToken').textContent);
 
 // ---------- 引导 ----------
 function selectedSource() {
   const el = document.querySelector('input[name="src"]:checked');
   return el ? el.value : 'demo';
 }
-
 function refreshOnboard() {
   const src = selectedSource();
-  document.querySelectorAll('.card').forEach((c) => {
-    c.classList.toggle('on', c.querySelector('input').checked);
-  });
+  document.querySelectorAll('.card').forEach((c) => c.classList.toggle('on', c.querySelector('input').checked));
+  $('panel-ark').hidden = src !== 'ark';
   $('panel-apikey').hidden = src !== 'apikey';
   $('panel-ollama').hidden = src !== 'ollama';
   const v = VENDORS[$('obVendor').value] || VENDORS.openrouter;
-  $('obKeyHint').textContent = `key 会存进 Windows 凭据管理器（${v.env}），provider 用 ${v.provider}。`;
+  $('obKeyHint').textContent = `key 存进 Windows 凭据管理器（${v.env}），provider 用 ${v.provider}。`;
 }
 document.querySelectorAll('input[name="src"]').forEach((r) => r.onchange = refreshOnboard);
 $('obVendor').onchange = refreshOnboard;
@@ -291,13 +478,17 @@ $('obDone').onclick = async () => {
   const src = selectedSource();
   let provider = '', decider = 'local', stt = '';
   try {
-    if (src === 'demo') { provider = 'fake:demo'; decider = 'local'; }
+    if (src === 'demo') { provider = 'fake:demo'; }
+    else if (src === 'ark') {
+      provider = 'ark:' + ($('obArkModel').value || 'doubao-seed-2.1-pro');
+      const key = $('obArkKey').value.trim();
+      if (!key) { $('obMsg').textContent = '先粘贴 Coding Plan 的 API key。'; $('obMsg').className = 'hint warn'; return; }
+      await invoke('save_key', { name: 'ARK_API_KEY', value: key });
+    }
     else if (src === 'chatgpt') { provider = 'chatgpt'; }
     else if (src === 'claudecode') { provider = 'claudecode'; }
-    else if (src === 'ollama') {
-      const m = $('obOllama').value.trim() || 'qwen2.5vl';
-      provider = 'ollama:' + m;
-    } else {
+    else if (src === 'ollama') { provider = 'ollama:' + ($('obOllama').value.trim() || 'qwen2.5vl'); }
+    else {
       const v = VENDORS[$('obVendor').value] || VENDORS.openrouter;
       provider = v.provider; decider = v.decider; stt = v.stt;
       const key = $('obKey').value.trim();
@@ -315,6 +506,7 @@ $('obDone').onclick = async () => {
     $('onboard').hidden = true;
     $('main').hidden = false;
     log('已选模型：' + provider);
+    feed('say', '已选模型：' + provider, '引导');
   } catch (e) {
     $('obMsg').textContent = '保存失败：' + e;
     $('obMsg').className = 'hint warn';
@@ -322,6 +514,12 @@ $('obDone').onclick = async () => {
 };
 
 // ---------- 主界面操作 ----------
+$('gear').onclick = () => {
+  if ($('main').hidden) return;
+  const adv = $('adv');
+  adv.open = !adv.open;
+  if (adv.open) adv.scrollIntoView({ block: 'start' });
+};
 $('start').onclick = async () => {
   if (await save()) {
     try { await invoke('start_session'); } catch (e) { log('启动失败：' + e); $('status').textContent = '启动失败：' + e; }
@@ -332,15 +530,12 @@ $('send').onclick = async () => {
   const text = $('text').value.trim();
   if (!text) return;
   $('text').value = '';
-  try { await invoke('send_text', { text }); log('> ' + text); } catch (e) { log('发送失败：' + e); }
+  try { await invoke('send_text', { text }); feed('task', '> ' + text, '我'); } catch (e) { log('发送失败：' + e); }
 };
 $('talk').onmousedown = () => invoke('talk', { on: true });
 $('talk').onmouseup = () => invoke('talk', { on: false });
 $('talk').onmouseleave = () => { if (running) invoke('talk', { on: false }); };
-$('clearDraw').onclick = async () => {
-  await invoke('draw_event', { kind: 'cleared' });
-  log('已请求清空绘制');
-};
+$('clearDraw').onclick = async () => { await invoke('draw_event', { kind: 'cleared' }); log('已请求清空绘制'); };
 $('save').onclick = save;
 $('mode').onchange = () => { syncMode(); if (settings && settings.onboarded) save(); };
 $('driveConsent').onchange = () => { if (settings && settings.onboarded) save(); };
@@ -348,35 +543,37 @@ $('drawEnabled').onchange = () => { if (settings && settings.onboarded) save(); 
 $('startBrain').onchange = () => { if (settings && settings.onboarded) save(); };
 
 listen('session://state', (e) => {
-  const { state, message, mode, session } = e.payload;
+  const { state, message, mode } = e.payload;
   $('status').textContent = state + (mode ? ` · ${mode}` : '') + (message ? ` — ${message}` : '');
+  $('dot').className = 'dot ' + (state === 'running' ? 'run' : state === 'error' ? 'err' : state === 'connecting' ? 'wait' : '');
   setRunning(state === 'running' || state === 'connecting');
-  log(`[${state}] ${message || ''}${session ? ' session=' + session : ''}`);
+  log(`[${state}] ${message || ''}`);
 });
-listen('session://label', (e) => log('· ' + e.payload.label));
-listen('session://say', (e) => log('“' + e.payload.text + '”'));
-listen('session://error', (e) => log(`brain 错误 ${e.payload.code}: ${e.payload.message}`));
+listen('session://label', (e) => feed('say', e.payload.label, '讲解'));
+listen('session://say', (e) => feed('say', '“' + e.payload.text + '”', '它说'));
+listen('session://task', (e) => {
+  const t = e.payload.task || {};
+  feed('task', (t.text || t.title || JSON.stringify(t)) + (t.status ? `（${t.status}）` : ''), '任务');
+});
+listen('session://error', (e) => feed('err', `${e.payload.code}: ${e.payload.message}`, '报错'));
 listen('session://log', (e) => log(e.payload.line));
-listen('session://talk', (e) => $('talk').textContent = e.payload.on ? '正在听…松开结束' : '按住说话');
+listen('session://talk', (e) => {
+  $('talk').textContent = e.payload.on ? '正在听…松开结束' : '按住说话';
+  $('talk').classList.toggle('on', !!e.payload.on);
+});
 
 (async () => {
   try {
     const st = await invoke('runtime_status');
-    if (st.bundled) {
-      $('rt').textContent = 'brain 运行时：已内置';
-      $('python').placeholder = '已内置，无需填写';
-    } else {
-      $('rt').textContent = 'brain 运行时：未内置（源码运行）';
-    }
+    $('rt').textContent = st.bundled ? '运行时已内置' : '源码运行';
+    $('rt').className = 'chip' + (st.bundled ? ' ok' : '');
+    if (st.bundled) $('python').placeholder = '已内置，无需填写';
     settings = await invoke('get_settings');
     fillSettings(settings);
     await refreshKeys();
+    await refreshMcp();
     refreshOnboard();
-    if (settings.onboarded) {
-      $('main').hidden = false;
-    } else {
-      $('onboard').hidden = false;
-    }
+    if (settings.onboarded) { $('main').hidden = false; } else { $('onboard').hidden = false; }
   } catch (e) { log('初始化失败：' + e); }
 })();
 </script>
