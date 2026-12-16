@@ -1,15 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! sky-agent：freefall 的 Windows 壳。
+//! Sky Agent 的 Tauri 壳：托盘 + 主面板 + 确认弹窗 + 绘制覆盖层。
 //!
-//! 结构：
-//! - [`settings`] / [`secrets`]：配置（`%APPDATA%\sky-agent\settings.json`）与密钥（凭据管理器）。
-//! - [`brain`]：起/停 `python -m freefall serve`。
-//! - [`audio`]：麦克风采集（PCM16 24 kHz 单声道）。
-//! - [`session`]：一条后台线程跑 `freefall-client-core` 的会话，UI 通过事件看它。
-//!
-//! 三个窗口：主面板（设置 + 文本/语音输入 + 日志）、确认弹窗（drive 模式的确认）、
-//! 全屏透明覆盖层（Guide 模式的屏幕绘制）。
+//! 会话本身在 [`session`] 模块的线程里跑；这里只管界面、设置、密钥和 brain 进程。
 
 mod audio;
 mod brain;
@@ -17,46 +10,39 @@ mod secrets;
 mod session;
 mod settings;
 
+use std::net::{SocketAddr, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::TrayIconBuilder;
-use tauri::{Emitter, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 
-use session::{Shared, UiEvent};
+use session::{Cmd, ConfirmGate, SessionHandle};
+use settings::Settings;
 
-type SharedState = Arc<Mutex<Shared>>;
-
-const CONFIRM_LABEL: &str = "confirm";
-const OVERLAY_LABEL: &str = "overlay";
-
-/// 托盘图标取自 `icons/icon.png`；Tauri 2 的窗口图标要 RGBA。
-fn window_icon(app: &tauri::App) -> Option<tauri::image::Image<'static>> {
-    let path = app
-        .path()
-        .resolve("icons/icon.png", tauri::path::BaseDirectory::Resource)
-        .ok()?;
-    if !path.exists() {
-        return None;
-    }
-    // `image-png` feature 只给 Image 读 PNG 的能力；解码走 tauri 自己。
-    std::fs::read(&path).ok().and_then(|b| tauri::image::Image::from_bytes(&b).ok())
+pub struct AppState {
+    settings: Mutex<Settings>,
+    session: Mutex<Option<SessionHandle>>,
+    brain: Mutex<Option<brain::Brain>>,
+    gate: Arc<ConfirmGate>,
+    draw: Arc<AtomicBool>,
 }
 
 #[tauri::command]
-fn get_settings() -> settings::Settings {
-    settings::load()
+fn get_settings(state: tauri::State<'_, AppState>) -> Settings {
+    state.settings.lock().map(|s| s.clone()).unwrap_or_default()
 }
 
 #[tauri::command]
-fn save_settings(app: tauri::AppHandle, settings: settings::Settings) -> Result<(), String> {
-    // 端口只有不在跑的时候能改。
-    if let Some(shared) = app.try_state::<SharedState>() {
-        if shared.lock().unwrap().running {
-            return Err("会话在跑，先停止再改设置".into());
-        }
+fn save_settings(state: tauri::State<'_, AppState>, settings: Settings) -> Result<(), String> {
+    settings::save(&settings)?;
+    state.draw.store(settings.draw_enabled, Ordering::SeqCst);
+    if let Ok(mut s) = state.settings.lock() {
+        *s = settings;
     }
-    settings::save(&settings)
+    Ok(())
 }
 
 #[tauri::command]
@@ -70,139 +56,183 @@ fn save_key(name: String, value: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn start_session(app: tauri::AppHandle) -> Result<(), String> {
-    let s = settings::load();
-    if s.mode == "drive" && !s.drive_consent {
-        return Err("drive 模式需要先勾选同意".into());
+fn start_session(app: AppHandle) -> Result<(), String> {
+    start(&app)
+}
+
+#[tauri::command]
+fn stop_session(app: AppHandle) {
+    stop(&app);
+}
+
+#[tauri::command]
+fn send_text(state: tauri::State<'_, AppState>, text: String) -> Result<(), String> {
+    let guard = state.session.lock().map_err(|_| "状态锁坏了".to_string())?;
+    guard.as_ref().ok_or("没有正在跑的会话")?.send(Cmd::Text(text));
+    Ok(())
+}
+
+#[tauri::command]
+fn talk(state: tauri::State<'_, AppState>, on: bool) -> Result<(), String> {
+    let guard = state.session.lock().map_err(|_| "状态锁坏了".to_string())?;
+    let handle = guard.as_ref().ok_or("没有正在跑的会话")?;
+    handle.send(if on { Cmd::TalkStart } else { Cmd::TalkEnd });
+    Ok(())
+}
+
+#[tauri::command]
+fn confirm_reply(state: tauri::State<'_, AppState>, approved: bool) -> bool {
+    state.gate.reply(approved)
+}
+
+/// 弹窗窗口是后建的：建起来时把还没回答的那一次请求取走。
+#[tauri::command]
+fn pending_confirm(state: tauri::State<'_, AppState>) -> Option<serde_json::Value> {
+    state.gate.pending()
+}
+
+#[tauri::command]
+fn draw_event(state: tauri::State<'_, AppState>, kind: String) -> Result<(), String> {
+    let guard = state.session.lock().map_err(|_| "状态锁坏了".to_string())?;
+    if let Some(handle) = guard.as_ref() {
+        handle.send(Cmd::DrawEvent(kind));
     }
-    let shared = app.state::<SharedState>().inner().clone();
-    session::start(app, shared, s)
+    Ok(())
 }
 
 #[tauri::command]
-fn stop_session(app: tauri::AppHandle) {
-    session::stop(&app);
+fn set_draw_enabled(state: tauri::State<'_, AppState>, enabled: bool) {
+    state.draw.store(enabled, Ordering::SeqCst);
 }
 
-#[tauri::command]
-fn send_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
-    session::send_text(&app, text)
+fn start(app: &AppHandle) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    let s = state.settings.lock().map_err(|_| "状态锁坏了".to_string())?.clone();
+    if state.session.lock().map(|g| g.is_some()).unwrap_or(false) {
+        return Err("已经有会话在跑".into());
+    }
+    if s.mode == "drive" && !s.drive_consent {
+        return Err("drive 模式要先在设置里勾选同意".into());
+    }
+
+    if s.start_brain {
+        let mut keys = Vec::new();
+        if let Some(env) = secrets::env_for(&s.provider) {
+            if let Some(value) = secrets::get(env)? {
+                keys.push((env.to_string(), value));
+            }
+        }
+        let b = brain::start(
+            &s.python,
+            &s.provider,
+            &s.decider,
+            &s.stt,
+            &s.stt_language,
+            s.brain_port,
+            &keys,
+        )?;
+        if let Ok(mut slot) = state.brain.lock() {
+            *slot = Some(b);
+        }
+        if let Err(e) = wait_for_port(s.brain_port, Duration::from_secs(20)) {
+            let taken = state.brain.lock().ok().and_then(|mut slot| slot.take());
+            if let Some(mut b) = taken {
+                b.stop();
+            }
+            return Err(e);
+        }
+    }
+
+    let app_for_done = app.clone();
+    let on_done = Box::new(move || {
+        let Some(state) = app_for_done.try_state::<AppState>() else {
+            return;
+        };
+        let taken = state.brain.lock().ok().and_then(|mut slot| slot.take());
+        if let Some(mut b) = taken {
+            b.stop();
+        }
+        if let Ok(mut slot) = state.session.lock() {
+            *slot = None;
+        }
+    });
+    let handle = session::spawn(
+        app.clone(),
+        s,
+        state.gate.clone(),
+        state.draw.clone(),
+        on_done,
+    );
+    if let Ok(mut slot) = state.session.lock() {
+        *slot = Some(handle);
+    }
+    Ok(())
 }
 
-#[tauri::command]
-fn talk(app: tauri::AppHandle, on: bool) -> Result<(), String> {
-    session::talk(&app, on)
+fn stop(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let handle = state.session.lock().ok().and_then(|mut g| g.take());
+    if let Some(h) = handle {
+        h.stop();
+    }
 }
 
-#[tauri::command]
-fn draw_event(app: tauri::AppHandle, kind: String) -> Result<(), String> {
-    session::draw_event(&app, &kind)
+fn wait_for_port(port: u16, timeout: Duration) -> Result<(), String> {
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().map_err(|e| format!("{e}"))?;
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Err(format!("brain 在 {timeout:?} 内没有起来（127.0.0.1:{port} 连不上），看 brain.log"))
 }
 
-#[tauri::command]
-fn set_draw_enabled(app: tauri::AppHandle, enabled: bool) {
-    session::set_draw_enabled(&app, enabled);
-}
-
-#[tauri::command]
-fn confirm_reply(app: tauri::AppHandle, approved: bool) {
-    session::confirm_reply(&app, approved);
-}
-
-#[tauri::command]
-fn pending_confirm(app: tauri::AppHandle) -> Option<session::PendingConfirm> {
-    session::pending_confirm(&app)
-}
-
-#[tauri::command]
-fn show_main(app: tauri::AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
+/// 确认弹窗：有就显示，没有就建一个。
+pub(crate) fn ensure_confirm(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("confirm") {
         let _ = w.show();
         let _ = w.set_focus();
+        return;
     }
+    let _ = WebviewWindowBuilder::new(app, "confirm", WebviewUrl::App("confirm.html".into()))
+        .title("确认操作")
+        .inner_size(460.0, 240.0)
+        .resizable(false)
+        .always_on_top(true)
+        .build();
 }
 
-fn build_windows(app: &mut tauri::App) -> tauri::Result<()> {
-    let icon = window_icon(app);
-
-    let mut main = tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::App("index.html".into()))
-        .title("Sky Agent")
-        .inner_size(460.0, 760.0)
-        .min_inner_size(420.0, 620.0)
-        .visible(false);
-    if let Some(i) = icon.clone() {
-        main = main.icon(i);
+/// 绘制覆盖层：全屏、透明、置顶、鼠标穿透。v1 只盖主显示器。
+pub(crate) fn ensure_overlay(app: &AppHandle) {
+    if app.get_webview_window("overlay").is_some() {
+        return;
     }
-    main.build()?;
-
-    let mut confirm = tauri::WebviewWindowBuilder::new(app, CONFIRM_LABEL, tauri::WebviewUrl::App("confirm.html".into()))
-        .title("确认操作")
-        .inner_size(420.0, 230.0)
-        .always_on_top(true)
-        .visible(false)
-        .skip_taskbar(true);
-    if let Some(i) = icon.clone() {
-        confirm = confirm.icon(i);
-    }
-    confirm.build()?;
-
-    let mut overlay = tauri::WebviewWindowBuilder::new(app, OVERLAY_LABEL, tauri::WebviewUrl::App("overlay.html".into()))
+    if let Ok(w) = WebviewWindowBuilder::new(app, "overlay", WebviewUrl::App("overlay.html".into()))
         .title("sky-agent overlay")
         .fullscreen(true)
         .decorations(false)
         .transparent(true)
         .always_on_top(true)
-        .shadow(false)
-        .focused(false)
-        .visible(false)
-        .skip_taskbar(true);
-    if let Some(i) = icon {
-        overlay = overlay.icon(i);
+        .skip_taskbar(true)
+        .build()
+    {
+        let _ = w.set_ignore_cursor_events(true);
     }
-    overlay.build()?;
-
-    Ok(())
 }
 
-fn build_tray(app: &mut tauri::App) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "显示面板", true, None::<&str>)?;
-    let start = MenuItem::with_id(app, "start", "开始", true, None::<&str>)?;
-    let stop = MenuItem::with_id(app, "stop", "停止", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &start, &stop, &PredefinedMenuItem::separator(app)?, &quit])?;
-
-    let mut builder = TrayIconBuilder::new()
-        .menu(&menu)
-        .show_menu_on_left_click(false)
-        .tooltip("Sky Agent")
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "show" => show_main(app.clone()),
-            "start" => {
-                let _ = start_session(app.clone());
-            }
-            "stop" => session::stop(app),
-            "quit" => {
-                session::stop(app);
-                app.exit(0);
-            }
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let tauri::tray::TrayIconEvent::Click { button: tauri::tray::MouseButton::Left, .. } = event {
-                show_main(tray.app_handle().clone());
-            }
-        });
-    if let Some(i) = window_icon(app) {
-        builder = builder.icon(i);
-    }
-    builder.build(app)?;
-    Ok(())
-}
-
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
+fn main() {
+    let loaded = settings::load();
+    let draw = Arc::new(AtomicBool::new(loaded.draw_enabled));
     tauri::Builder::default()
-        .manage(Arc::new(Mutex::new(Shared::default())) as SharedState)
+        .manage(AppState {
+            settings: Mutex::new(loaded),
+            session: Mutex::new(None),
+            brain: Mutex::new(None),
+            gate: Arc::new(ConfirmGate::default()),
+            draw,
+        })
         .invoke_handler(tauri::generate_handler![
             get_settings,
             save_settings,
@@ -212,34 +242,50 @@ pub fn run() {
             stop_session,
             send_text,
             talk,
-            draw_event,
-            set_draw_enabled,
             confirm_reply,
             pending_confirm,
-            show_main,
+            draw_event,
+            set_draw_enabled
         ])
         .setup(|app| {
-            build_windows(app)?;
-            build_tray(app)?;
-            let handle = app.handle().clone();
-            // 快捷键：Ctrl+Alt+S 显示面板，Ctrl+Alt+X 停止。
-            let _ = app.global_shortcut().on_shortcut("CmdOrCtrl+Alt+S", move |_app, _sc, _ev| {
-                show_main(handle.clone());
-            });
-            let stop_handle = app.handle().clone();
-            let _ = app.global_shortcut().on_shortcut("CmdOrCtrl+Alt+X", move |_app, _sc, _ev| {
-                session::stop(&stop_handle);
-            });
-            Ok(())
-        })
-        .on_window_event(|window, event| {
-            // 关主面板只是隐藏；真正退出走托盘。
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main" {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
+            let show = MenuItemBuilder::with_id("show", "打开面板").build(app)?;
+            let toggle = MenuItemBuilder::with_id("toggle", "开始 / 停止").build(app)?;
+            let quit = MenuItemBuilder::with_id("quit", "退出").build(app)?;
+            let menu = MenuBuilder::new(app).items(&[&show, &toggle, &quit]).build()?;
+            let mut tray = TrayIconBuilder::with_id("tray").menu(&menu);
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
             }
+            tray.on_menu_event(|app, event| match event.id().as_ref() {
+                "show" => {
+                    if let Some(w) = app.get_webview_window("main") {
+                        let _ = w.show();
+                        let _ = w.set_focus();
+                    }
+                }
+                "toggle" => {
+                    let running = app
+                        .state::<AppState>()
+                        .session
+                        .lock()
+                        .map(|g| g.is_some())
+                        .unwrap_or(false);
+                    if running {
+                        stop(app);
+                    } else if let Err(e) = start(app) {
+                        let _ = app.emit("session://state", serde_json::json!({ "state": "error", "message": e }));
+                    }
+                }
+                "quit" => app.exit(0),
+                _ => {}
+            })
+            .build(app)?;
+
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("Sky Agent")
+                .inner_size(420.0, 640.0)
+                .build()?;
+            Ok(())
         })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

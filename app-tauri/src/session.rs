@@ -1,585 +1,536 @@
-//! 会话：一条后台线程跑 `freefall-client-core` 的会话，UI 只发命令、看事件。
+//! 会话线程：把 freefall 的客户端核心跑起来，接上确认弹窗、绘制覆盖层、麦克风
+//! 和 `open` 启动器，并把状态事件发给界面。
 //!
-//! 线程职责（与 `clients/windows/src/main.rs` 的上游 CLI 相同，只多了界面接缝）：
-//! 1. 需要时起 brain；连上 `ws://127.0.0.1:<port>/ws/client`；
-//! 2. 握手（`client.hello`）后按 `started` 抓屏发帧；
-//! 3. brain 来的 `computer.commands` 逐条过安全闸；
-//! 4. 确认弹窗、绘制、麦克风、文本输入都从 UI 线程经共享状态递进来。
+//! 客户端核心是阻塞式的（`pump` / `poll_user` / `capture_once`），所以整个会话
+//! 独占一个线程；界面通过 [`Cmd`] 通道和 `session://*` 事件跟它说话。
 
-use std::sync::mpsc;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tauri::{Emitter, Manager};
-
-use freefall_client_core::backend::{AxAction, Backends};
+use freefall_client_core::backend::Capture;
 use freefall_client_core::draw::{DrawItem, Drawer};
 use freefall_client_core::plan::Mapping;
+use freefall_client_core::privacy::{CaptureScope, TargetBinding};
 use freefall_client_core::protocol::brain::{DrawKind, InkDraw, InkShape};
-use freefall_client_core::protocol::{
-    ClientConfig, ConfirmPolicy, ConfirmRequest, DisplayInfo, Mode, Scope,
-};
-use freefall_client_core::{Client, Result as CoreResult};
+use freefall_client_core::protocol::{BrainEvent, ConfirmRequest, Mode};
+use freefall_client_core::safety::Decision;
+use freefall_client_core::session::{Client, ClientConfig};
+use freefall_client_core::transport::WsTransport;
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter};
 
-use crate::audio::{self, Mic};
-use crate::brain::{self, Brain};
+use crate::audio;
 use crate::settings::Settings;
 
-/// 发给前端的窗口事件。
-#[derive(Clone, serde::Serialize)]
-#[serde(tag = "state")]
-pub enum UiEvent {
-    #[serde(rename = "connecting")]
-    Connecting { message: String },
-    #[serde(rename = "running")]
-    Running { message: String, mode: String, session: String },
-    #[serde(rename = "stopped")]
-    Stopped { message: String },
-    #[serde(rename = "error")]
-    Error { message: String },
-    #[serde(rename = "log")]
-    Log { line: String },
-    #[serde(rename = "label")]
-    Label { label: String },
-    #[serde(rename = "say")]
-    Say { text: String },
-    #[serde(rename = "brain-error")]
-    BrainError { code: String, message: String },
-    #[serde(rename = "talk")]
-    Talk { on: bool },
-}
+const MAX_DRAWS: usize = 24;
+const MAX_KEPT: usize = 8;
+const FRAME_EVERY: Duration = Duration::from_millis(1000);
 
-/// 确认弹窗上显示的内容。
-#[derive(Clone, serde::Serialize)]
-pub struct PendingConfirm {
-    pub id: String,
-    pub summary: String,
-    pub countdown_s: u32,
-}
-
-/// UI 线程 → 会话线程。
-enum UiMsg {
+/// 界面 → 会话线程。
+pub enum Cmd {
     Text(String),
-    Talk(bool),
-    Draw(String),
-    DrawEnabled(bool),
+    TalkStart,
+    TalkEnd,
+    /// 用户动了绘制（`cleared` / `dismissed` / `moved` / `paused` / `resumed`）。
+    DrawEvent(String),
     Stop,
 }
 
-pub struct Shared {
-    pub running: bool,
-    tx: Option<mpsc::Sender<UiMsg>>,
-    /// 确认弹窗的回答：Some(approved) 表示用户答了。
-    confirm: Option<mpsc::Sender<bool>>,
-    /// 当前等待回答的确认请求（弹窗被重新打开时用）。
-    pub pending: Option<PendingConfirm>,
-    draw_enabled: bool,
+pub struct SessionHandle {
+    tx: Sender<Cmd>,
+    stop: Arc<AtomicBool>,
 }
 
-impl Default for Shared {
-    fn default() -> Self {
-        Shared { running: false, tx: None, confirm: None, pending: None, draw_enabled: true }
+impl SessionHandle {
+    pub fn send(&self, cmd: Cmd) {
+        let _ = self.tx.send(cmd);
+    }
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        let _ = self.tx.send(Cmd::Stop);
     }
 }
 
-type SharedState = Arc<Mutex<Shared>>;
-
-fn emit(app: &tauri::AppHandle, ev: UiEvent) {
-    let name = match &ev {
-        UiEvent::Connecting { .. } | UiEvent::Running { .. } | UiEvent::Stopped { .. } | UiEvent::Error { .. } => {
-            "session://state"
-        }
-        UiEvent::Log { .. } => "session://log",
-        UiEvent::Label { .. } => "session://label",
-        UiEvent::Say { .. } => "session://say",
-        UiEvent::BrainError { .. } => "session://error",
-        UiEvent::Talk { .. } => "session://talk",
-    };
-    let _ = app.emit(name, ev);
+/// 确认弹窗的信箱：会话线程问，界面答。
+#[derive(Default)]
+pub struct ConfirmGate {
+    slot: Mutex<Option<Sender<bool>>>,
+    /// 最近一次请求，弹窗窗口是后建的，靠它补上没听到的那一次。
+    last: Mutex<Option<Value>>,
 }
 
-/// 绘制层：把绘制项交给覆盖层窗口。
+impl ConfirmGate {
+    pub fn reply(&self, approved: bool) -> bool {
+        let Ok(mut slot) = self.slot.lock() else {
+            return false;
+        };
+        match slot.take() {
+            Some(tx) => tx.send(approved).is_ok(),
+            None => false,
+        }
+    }
+
+    pub fn pending(&self) -> Option<Value> {
+        self.last.lock().ok().and_then(|g| g.clone())
+    }
+}
+
+pub fn spawn(
+    app: AppHandle,
+    settings: Settings,
+    gate: Arc<ConfirmGate>,
+    draw: Arc<AtomicBool>,
+    on_done: Box<dyn FnOnce() + Send>,
+) -> SessionHandle {
+    let (tx, rx) = mpsc::channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_thread = stop.clone();
+    std::thread::spawn(move || {
+        let result = run(&app, &settings, rx, &stop_thread, &gate, draw);
+        on_done();
+        let (state, message) = match result {
+            Ok(()) => ("stopped", String::new()),
+            Err(e) => ("error", e),
+        };
+        let _ = app.emit("session://state", json!({ "state": state, "message": message }));
+    });
+    SessionHandle { tx, stop }
+}
+
+fn run(
+    app: &AppHandle,
+    s: &Settings,
+    rx: Receiver<Cmd>,
+    stop: &AtomicBool,
+    gate: &Arc<ConfirmGate>,
+    draw: Arc<AtomicBool>,
+) -> Result<(), String> {
+    let mode = Mode::parse(&s.mode).ok_or_else(|| format!("未知模式：{}", s.mode))?;
+    let url = format!("ws://127.0.0.1:{}/v1/session", s.brain_port);
+    let _ = app.emit("session://state", json!({ "state": "connecting", "message": url }));
+
+    freefall_windows::win::init()?;
+    let private = s.private_app.trim();
+    let target = if private.is_empty() {
+        None
+    } else {
+        Some(freefall_windows::win::find_target(private)?)
+    };
+    let backends = freefall_windows::win::backends(target, mode == Mode::Background)?;
+    let monitor = freefall_windows::win::monitor::Monitor::start()?;
+    let transport = WsTransport::connect(&url, Duration::from_secs(5))?;
+
+    let mut cfg = ClientConfig::new(freefall_windows::CLIENT_NAME);
+    cfg.mode = mode;
+    cfg.drive_consent = s.drive_consent;
+    if let Some(binding) = target {
+        let display = pick_display(backends.capture.as_ref(), binding)
+            .ok_or_else(|| format!("{private:?} 没有可见窗口，找不到该截哪块屏"))?;
+        cfg.scope = CaptureScope::Private {
+            display,
+            binding,
+            name: private.to_string(),
+        };
+    }
+    let mut client = Client::new(cfg, transport, backends);
+    client.set_user_monitor(Box::new(move || monitor.drain()));
+
+    let app_for_confirm = app.clone();
+    let gate_for_confirm = gate.clone();
+    client.set_confirm_handler(Box::new(move |req: &ConfirmRequest| {
+        let (tx, rx) = mpsc::channel();
+        if let Ok(mut slot) = gate_for_confirm.slot.lock() {
+            *slot = Some(tx);
+        }
+        let payload = json!({
+            "confirm_id": req.confirm_id,
+            "summary": req.summary,
+            "countdown_s": req.countdown_s,
+        });
+        if let Ok(mut last) = gate_for_confirm.last.lock() {
+            *last = Some(payload.clone());
+        }
+        let _ = app_for_confirm.emit("confirm", payload);
+        crate::ensure_confirm(&app_for_confirm);
+        let wait = Duration::from_secs_f64(req.countdown_s.clamp(1.0, 120.0));
+        let approved = matches!(rx.recv_timeout(wait), Ok(true));
+        if let Ok(mut slot) = gate_for_confirm.slot.lock() {
+            *slot = None;
+        }
+        if let Ok(mut last) = gate_for_confirm.last.lock() {
+            *last = None;
+        }
+        approved
+    }));
+    client.set_drawer(Box::new(OverlayDrawer::new(app.clone(), draw.clone())));
+    client.set_launcher(Box::new(launch));
+
+    let created = client.start(Duration::from_secs(5))?;
+    let _ = app.emit(
+        "session://state",
+        json!({
+            "state": "running",
+            "message": "",
+            "session": created.session,
+            "brain": created.brain,
+            "provider": created.provider,
+            "mode": mode.as_str(),
+        }),
+    );
+    if draw.load(Ordering::SeqCst) {
+        crate::ensure_overlay(app);
+    }
+    client.capture_once()?;
+
+    let mut last_capture = Instant::now();
+    let mut mic: Option<audio::Mic> = None;
+    let mut log_seen = 0usize;
+
+    while !stop.load(Ordering::SeqCst) {
+        loop {
+            match rx.try_recv() {
+                Ok(Cmd::Text(text)) => client.send_text(&text)?,
+                Ok(Cmd::TalkStart) => {
+                    if mic.is_none() {
+                        mic = Some(audio::start()?);
+                        let _ = app.emit("session://talk", json!({ "on": true }));
+                    }
+                }
+                Ok(Cmd::TalkEnd) => {
+                    if let Some(m) = mic.take() {
+                        let rest = audio::drain(&m);
+                        if !rest.is_empty() {
+                            client.send_audio(&rest)?;
+                        }
+                        client.end_audio()?;
+                        let _ = app.emit("session://talk", json!({ "on": false }));
+                    }
+                }
+                Ok(Cmd::DrawEvent(kind)) => {
+                    if let Some(kind) = DrawKind::parse(&kind) {
+                        client.report_draw_event(kind, None)?;
+                    }
+                }
+                Ok(Cmd::Stop) => return Ok(()),
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+            }
+        }
+
+        // Esc 两次或用户接管：客户端自己会停，这里跟着退出。
+        if matches!(client.poll_user()?, Decision::KillAll) || client.stopped() {
+            let _ = app.emit(
+                "session://state",
+                json!({ "state": "stopped", "message": "用户按了 Esc 两次或接管了输入" }),
+            );
+            return Ok(());
+        }
+
+        loop {
+            match client.pump(Duration::from_millis(20))? {
+                None => break,
+                Some(BrainEvent::Say(s)) => {
+                    let _ = app.emit("session://say", json!({ "text": s.text }));
+                }
+                Some(BrainEvent::Label(l)) => {
+                    let _ = app.emit("session://label", json!({ "label": l.label, "detail": l.detail }));
+                }
+                Some(BrainEvent::Error(e)) => {
+                    let _ = app.emit("session://error", json!({ "code": e.code, "message": e.message }));
+                }
+                Some(BrainEvent::TaskUpdated(t)) => {
+                    let _ = app.emit("session://task", json!({ "task": t }));
+                }
+                Some(_) => {}
+            }
+            if client.stopped() {
+                let _ = app.emit(
+                    "session://state",
+                    json!({ "state": "stopped", "message": "用户按了 Esc 两次" }),
+                );
+                return Ok(());
+            }
+        }
+
+        if let Some(m) = &mic {
+            let pcm = audio::drain(m);
+            if !pcm.is_empty() {
+                client.send_audio(&pcm)?;
+            }
+        }
+
+        if last_capture.elapsed() >= FRAME_EVERY {
+            client.capture_once()?;
+            last_capture = Instant::now();
+        }
+
+        if client.log.len() > log_seen {
+            for line in &client.log[log_seen..] {
+                let _ = app.emit("session://log", json!({ "line": line }));
+            }
+            log_seen = client.log.len();
+        }
+    }
+    Ok(())
+}
+
+/// 私有模式截哪块屏：绑定实例的第一扇可见窗口占得最多的那块，面积相同取靠前的。
+/// 与 core 内部的 `privacy::private_display` 同一规则（它是 `pub(crate)`）。
+fn pick_display(capture: &dyn Capture, binding: TargetBinding) -> Option<u32> {
+    let displays = capture.displays();
+    for window in capture.windows().iter().filter(|w| w.owner == binding && w.on_screen) {
+        let mut best: Option<(f64, u32)> = None;
+        for d in &displays {
+            let [x, y] = d.origin;
+            let (w, h) = overlap(window.rect, [x, y, d.width_pt, d.height_pt]);
+            if w <= 0.0 || h <= 0.0 {
+                continue;
+            }
+            let area = w * h;
+            if best.map_or(true, |(a, _)| area > a) {
+                best = Some((area, d.id));
+            }
+        }
+        if let Some((_, id)) = best {
+            return Some(id);
+        }
+    }
+    None
+}
+
+/// 两个 `[x, y, w, h]` 的交集尺寸（不相交时为负或零）。
+fn overlap(a: [f64; 4], b: [f64; 4]) -> (f64, f64) {
+    let w = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+    let h = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+    (w, h)
+}
+
+/// `open "name"`：交给 `cmd /C start`。cmd 会再解析一次参数，所以先挡住元字符，
+/// 不给 `open "calc & ..."` 这类注入留口子。
+fn launch(name: &str) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("bad_command: empty name".into());
+    }
+    if name.chars().any(|c| matches!(c, '&' | '|' | '<' | '>' | '^' | '"' | '%')) {
+        return Err("bad_command: unsafe characters in the name".into());
+    }
+    Command::new("cmd")
+        .args(["/C", "start", "", name])
+        .spawn()
+        .map_err(|e| format!("open failed: {e}"))?;
+    Ok(())
+}
+
+/// 绘制层：把绘制项换算成全局点，转发给覆盖层窗口（`overlay.html`）去画。
 struct OverlayDrawer {
-    app: tauri::AppHandle,
-    enabled: bool,
-    shown: bool,
-    origin: [i64; 2],
-    size: [i64; 2],
+    app: AppHandle,
+    enabled: Arc<AtomicBool>,
+    count: usize,
+    kept: usize,
 }
 
 impl OverlayDrawer {
-    fn overlay(&self) -> Option<tauri::WebviewWindow> {
-        self.app.get_webview_window(crate::OVERLAY_LABEL)
+    fn new(app: AppHandle, enabled: Arc<AtomicBool>) -> Self {
+        OverlayDrawer {
+            app,
+            enabled,
+            count: 0,
+            kept: 0,
+        }
     }
 
-    fn ensure(&mut self, map: &Mapping) {
-        if self.shown {
-            return;
-        }
-        let Some(w) = self.overlay() else { return };
-        // 覆盖层只盖主显示器（协议里的第一个），多显示器以后再说。
-        let _ = w.set_fullscreen(true);
-        let _ = w.set_ignore_cursor_events(true);
-        let _ = w.show();
-        self.origin = [map.region.x, map.region.y];
-        self.size = [map.frame.width, map.frame.height];
-        self.shown = true;
-    }
-
-    fn hide(&mut self) {
-        if let Some(w) = self.overlay() {
-            let _ = w.hide();
-        }
-        self.shown = false;
-    }
-
-    fn emit_draw(&self, verb: &str, item: &DrawItem, map: &Mapping) -> Result<(), String> {
-        let mut payload = serde_json::json!({
-            "verb": verb,
-            "origin": [map.region.x, map.region.y],
-        });
-        let obj = payload.as_object_mut().unwrap();
-        if let Some(r) = item.rect {
-            obj.insert("rect".into(), serde_json::json!(r));
-        }
-        match item.verb.as_str() {
-            "box" | "highlight" | "ellipse" | "erase" if item.numbers.len() == 4 => {
-                obj.insert("rect".into(), serde_json::json!([item.numbers[0], item.numbers[1], item.numbers[2], item.numbers[3]]));
-            }
-            "circle" if item.numbers.len() == 3 => {
-                obj.insert("center".into(), serde_json::json!([item.numbers[0], item.numbers[1]]));
-                obj.insert("radius".into(), serde_json::json!(item.numbers[2]));
-            }
-            "line" | "arrow" if item.numbers.len() == 4 => {
-                obj.insert("points".into(), serde_json::json!([[item.numbers[0], item.numbers[1]], [item.numbers[2], item.numbers[3]]]));
-            }
-            "stroke" | "pen" | "marker" => {
-                let pts: Vec<[i64; 2]> = item.numbers.chunks(2).map(|c| [c[0], c[1]]).collect();
-                obj.insert("points".into(), serde_json::json!(pts));
-            }
-            "step" if item.numbers.len() == 3 => {
-                obj.insert("point".into(), serde_json::json!([item.numbers[1], item.numbers[2]]));
-                obj.insert("k".into(), serde_json::json!(item.numbers[0]));
-            }
-            "label" | "text" | "card" => {
-                let p = if let Some(r) = item.rect { [r[0], r[1]] } else { [item.numbers[0], item.numbers[1]] };
-                obj.insert("point".into(), serde_json::json!(p));
-            }
-            "answer" if item.numbers.len() == 2 => {
-                obj.insert("point".into(), serde_json::json!([item.numbers[0], item.numbers[1]]));
-            }
-            _ => {}
-        }
-        if let Some(t) = &item.text {
-            obj.insert("text".into(), serde_json::json!(t));
-        }
-        if let Some(id) = &item.id {
-            obj.insert("id".into(), serde_json::json!(id));
-        }
-        if let Some(c) = &item.color {
-            obj.insert("color".into(), serde_json::json!(c));
-        }
-        if let Some(w) = item.width {
-            obj.insert("width".into(), serde_json::json!(w));
-        }
-        if item.keep {
-            obj.insert("keep".into(), serde_json::json!(true));
-        }
-        if item.straight {
-            obj.insert("straight".into(), serde_json::json!(true));
-        }
-        self.app.emit("draw", payload).map_err(|e| e.to_string())
+    fn on(&self) -> bool {
+        self.enabled.load(Ordering::SeqCst)
     }
 }
 
 impl Drawer for OverlayDrawer {
     fn draw(&mut self, item: &DrawItem, map: &Mapping) -> Result<(), String> {
-        if !self.enabled {
+        if !self.on() {
             return Err("draw_paused".into());
         }
-        self.ensure(map);
-        self.emit_draw(&item.verb, item, map)
+        let kept_after = self.kept + usize::from(item.keep);
+        if self.count + 1 > MAX_DRAWS || kept_after > MAX_KEPT {
+            return Err("draw_limit".into());
+        }
+        let payload = to_payload(item, map)?;
+        self.app.emit("draw", payload).map_err(|e| e.to_string())?;
+        self.count += 1;
+        self.kept = kept_after;
+        Ok(())
     }
 
     fn erase(&mut self, id: &str) -> Result<(), String> {
-        self.app.emit("draw-erase", serde_json::json!({ "id": id })).map_err(|e| e.to_string())
+        self.app
+            .emit("draw-erase", json!({ "id": id }))
+            .map_err(|e| e.to_string())?;
+        self.count = self.count.saturating_sub(1);
+        Ok(())
     }
 
     fn clear(&mut self) -> Result<(), String> {
-        self.app.emit("draw-clear", serde_json::json!({})).map_err(|e| e.to_string())
+        self.app.emit("draw-clear", json!({})).map_err(|e| e.to_string())?;
+        self.count = 0;
+        self.kept = 0;
+        Ok(())
     }
 
     fn ink(&mut self, ink: &InkDraw, map: Option<Mapping>) -> Result<(), String> {
-        if !self.enabled {
+        if !self.on() {
             return Err("draw_paused".into());
         }
-        if let Some(m) = &map {
-            self.ensure(m);
-        }
-        let shape = match ink.shape {
+        let shape = match &ink.shape {
+            InkShape::Circle => "circle",
             InkShape::Rect => "rect",
+            InkShape::Arrow => "arrow",
             InkShape::Line => "line",
+            InkShape::Text => "text",
             InkShape::Clear => "clear",
-            _ => "line",
         };
-        let params = serde_json::json!({
-            "x": ink.x, "y": ink.y, "w": ink.w, "h": ink.h, "color": ink.color, "points": ink.points,
-        });
+        if shape == "clear" {
+            return self.clear();
+        }
+        let Some(map) = map else { return Ok(()) };
+        let mut params = ink.params.clone();
+        if let Some(color) = &ink.color {
+            params.insert("color".into(), json!(color));
+        }
+        if let Some(ttl) = ink.ttl_ms {
+            params.insert("ttl_ms".into(), json!(ttl));
+        }
+        let payload = to_global_params(&Value::Object(params), &map)?;
         self.app
-            .emit("ink", serde_json::json!({ "shape": shape, "params": params, "origin": self.origin }))
+            .emit("ink", json!({ "shape": shape, "params": payload }))
             .map_err(|e| e.to_string())
     }
 }
 
-/// 私有模式的显示器：core 的 `privacy::private_display` 是 `pub(crate)`，这里自己挑。
-fn pick_display(displays: &[DisplayInfo], app: Option<&str>) -> Option<DisplayInfo> {
-    if let Some(name) = app {
-        let want = name.trim().to_lowercase();
-        let hit = displays.iter().find(|d| {
-            d.id.to_lowercase().contains(&want)
-        });
-        if hit.is_some() {
-            return hit.cloned();
-        }
-    }
-    displays
-        .iter()
-        .filter(|d| d.width_pt > 0 && d.height_pt > 0)
-        .max_by_key(|d| d.width_pt as i64 * d.height_pt as i64)
-        .cloned()
-}
-
-fn build_config(s: &Settings) -> Result<ClientConfig, String> {
-    let mode = match s.mode.as_str() {
-        "dry-run" => Mode::DryRun,
-        "background" => Mode::Background,
-        "drive" => Mode::Drive,
-        "guide" => Mode::Guide,
-        other => return Err(format!("未知模式：{other}")),
+/// 一条绘制项 → 覆盖层能直接画的 JSON（全局点，原点也带上）。
+fn to_payload(item: &DrawItem, map: &Mapping) -> Result<Value, String> {
+    let sx = map.region[2] / map.frame[0] as f64;
+    let sy = map.region[3] / map.frame[1] as f64;
+    let pt = |x: i64, y: i64| -> Result<[f64; 2], String> {
+        let (gx, gy) = map.to_global(x, y)?;
+        Ok([gx, gy])
     };
-    let scope = if s.private_app.trim().is_empty() {
-        Scope::Full
-    } else {
-        Scope::Private { app: s.private_app.trim().to_string() }
+    let rect = |x: i64, y: i64, w: i64, h: i64| -> Result<[f64; 4], String> {
+        let (gx, gy) = map.to_global(x, y)?;
+        Ok([gx, gy, w as f64 * sx, h as f64 * sy])
     };
-    Ok(ClientConfig {
-        mode,
-        scope,
-        confirm: if s.drive_consent { ConfirmPolicy::Approve } else { ConfirmPolicy::Deny },
-        platform: Some("windows".to_string()),
-        ..Default::default()
-    })
-}
-
-/// 跑一次会话（连接 → 握手 → 主循环 → 收尾）。
-fn run_session(app: tauri::AppHandle, shared: SharedState, s: Settings, rx: mpsc::Receiver<UiMsg>) -> Result<(), String> {
-    let mut child: Option<Brain> = None;
-    if s.start_brain {
-        emit(&app, UiEvent::Connecting { message: "启动 brain…".into() });
-        let b = brain::start(&s)?;
-        child = Some(b);
-        // 等端口起来。
-        let mut up = false;
-        for _ in 0..60 {
-            if brain::alive(s.brain_port) {
-                up = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(250));
-        }
-        if !up {
-            let tail = child.as_ref().map(|b| b.log_tail(20)).unwrap_or_default();
-            return Err(format!("brain 没有在 15 秒内起来（端口 {}）\n{}", s.brain_port, tail));
-        }
-    }
-
-    emit(&app, UiEvent::Connecting { message: "连接 brain…".into() });
-    let cfg = build_config(&s)?;
-    let target = match &cfg.scope {
-        Scope::Private { app } => Some(app.clone()),
-        Scope::Full => None,
-    };
-    let mode = cfg.mode;
-    let consent = s.drive_consent;
-
-    // 上游 Windows 后端：截屏 / UIA / SendInput / 探测。
-    let backends: Backends = freefall_windows::win::backends(target.clone(), mode == Mode::Background);
-    freefall_windows::win::init();
-    let mut client = Client::connect(format!("ws://127.0.0.1:{}/ws/client", s.brain_port), cfg, backends)
-        .map_err(|e| format!("连接 brain 失败：{e}"))?;
-
-    // 界面接缝。
-    let (confirm_tx, confirm_rx) = mpsc::channel::<bool>();
-    {
-        let shared_c = shared.clone();
-        client.set_confirm_handler(Box::new(move |r: &ConfirmRequest| {
-            let (tx, _old) = {
-                let mut g = shared_c.lock().unwrap();
-                let old = g.confirm.replace(confirm_tx.clone());
-                g.pending = Some(PendingConfirm { id: r.id.clone(), summary: r.summary.clone(), countdown_s: 30 });
-                (g.confirm.clone().unwrap(), old)
-            };
-            drop(tx);
-            // 弹窗可能已经开着：直接换内容。
-            if let Some(w) = shared_c.lock().unwrap().pending.clone() {
-                let _ = w;
-            }
-            emit_confirm(&shared_c, r);
-            // 阻塞到用户回答；弹窗自己倒计时，超时按拒绝。
-            confirm_rx.recv().unwrap_or(false)
-        }));
-    }
-    client.set_drawer(Box::new(OverlayDrawer {
-        app: app.clone(),
-        enabled: s.draw_enabled,
-        shown: false,
-        origin: [0, 0],
-        size: [0, 0],
-    }));
-    client.set_launcher(Box::new(|name: &str| {
-        // 不带 shell 解释：`cmd /C start "" name`，挡掉 `& | < > ^ " %`。
-        let bad = ['&', '|', '<', '>', '^', '"', '%'];
-        if name.chars().any(|c| bad.contains(&c)) {
-            return Err("bad_command: open name has a shell character".into());
-        }
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", name])
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| format!("open failed: {e}"))
-    }));
-
-    // 私有模式：自己把显示器选好告诉 core（core 不做这步）。
-    if let Some(name) = &target {
-        let displays = client.displays();
-        if let Some(d) = pick_display(&displays, Some(name)) {
-            client.set_private_display(d.id.clone());
-        }
-    }
-
-    let session_id = client.start().map_err(|e| format!("握手失败：{e}"))?;
-    emit(
-        &app,
-        UiEvent::Running { message: "已连接".into(), mode: format!("{mode:?}").to_lowercase(), session: session_id.clone() },
-    );
-
-    // 用户动了鼠标键盘 → brain 停手（上游的安全闸）。
-    let monitor = freefall_windows::win::monitor::Monitor::start();
-    client.set_user_monitor(Box::new(move || monitor.drain()));
-
-    let mut mic: Option<Mic> = None;
-    let mut talking = false;
-    let mut stopping = false;
-
-    while !stopping {
-        if client.stopped() {
-            emit(&app, UiEvent::Stopped { message: "用户中断".into() });
-            break;
-        }
-        // UI 消息（不等）。
-        while let Ok(msg) = rx.try_recv() {
-            match msg {
-                UiMsg::Text(t) => {
-                    if let Err(e) = client.send_text(&t) {
-                        emit(&app, UiEvent::Log { line: format!("发送失败：{e}") });
-                    }
-                }
-                UiMsg::Talk(on) => {
-                    if on {
-                        match audio::start() {
-                            Ok(m) => {
-                                mic = Some(m);
-                                talking = true;
-                                emit(&app, UiEvent::Talk { on: true });
-                            }
-                            Err(e) => emit(&app, UiEvent::Log { line: format!("麦克风：{e}") }),
-                        }
-                    } else if talking {
-                        talking = false;
-                        emit(&app, UiEvent::Talk { on: false });
-                        if let Some(m) = mic.take() {
-                            let pcm = audio::drain(&m);
-                            if let Err(e) = client.send_audio(&pcm) {
-                                emit(&app, UiEvent::Log { line: format!("发送音频失败：{e}") });
-                            } else if let Err(e) = client.end_audio() {
-                                emit(&app, UiEvent::Log { line: format!("结束语音失败：{e}") });
-                            }
-                        }
-                    }
-                }
-                UiMsg::Draw(kind) => {
-                    let k = DrawKind::parse(&kind).unwrap_or(DrawKind::Cleared);
-                    if let Err(e) = client.report_draw_event(k, None) {
-                        emit(&app, UiEvent::Log { line: format!("draw.event：{e}") });
-                    }
-                    if k == DrawKind::Cleared {
-                        let _ = app.emit("draw-clear", serde_json::json!({}));
-                    }
-                }
-                UiMsg::DrawEnabled(on) => {
-                    // 只能改标志位；绘制层由 core 持有，这里用事件告诉覆盖层。
-                    let _ = app.emit("draw-enabled", serde_json::json!({ "enabled": on }));
-                }
-                UiMsg::Stop => stopping = true,
-            }
-        }
-
-        // 按住说话时持续送音频。
-        if talking {
-            if let Some(m) = &mic {
-                let pcm = audio::drain(m);
-                if !pcm.is_empty() {
-                    if let Err(e) = client.send_audio(&pcm) {
-                        emit(&app, UiEvent::Log { line: format!("发送音频失败：{e}") });
-                    }
-                }
-            }
-        }
-
-        // 抓一帧（brain 空闲时不会要）。
-        if let Err(e) = client.capture_once() {
-            emit(&app, UiEvent::Log { line: format!("抓屏失败：{e}") });
-        }
-
-        // 收 brain 的消息（最多等 50 ms）。
-        match client.pump(Duration::from_millis(50)) {
-            Ok(_) => {}
-            Err(e) => {
-                emit(&app, UiEvent::Error { message: e.clone() });
-                return Err(e);
-            }
-        }
-
-        // 把 brain 的日志 / 标签 / 语音 / 错误搬到 UI。
-        for line in client.log.drain(..) {
-            emit(&app, UiEvent::Log { line });
-        }
-        for label in client.labels.drain(..) {
-            emit(&app, UiEvent::Label { label });
-        }
-        for said in client.said.drain(..) {
-            emit(&app, UiEvent::Say { text: said });
-        }
-        for r in client.results.drain(..) {
-            if !r.ok {
-                emit(&app, UiEvent::BrainError { code: "command".into(), message: r.error.clone().unwrap_or_default() });
-            }
-        }
-        for err in client.errors.drain(..) {
-            emit(&app, UiEvent::BrainError { code: err.code.clone(), message: err.message.clone() });
-        }
-        let _ = consent;
-    }
-
-    if let Some(w) = app.get_webview_window(crate::OVERLAY_LABEL) {
-        let _ = w.hide();
-    }
-    let _ = child.as_mut().map(|b| b.stop());
-    let _ = CoreResult::<()>::Ok(());
-    let _ = AxAction::Press;
-    Ok(())
-}
-
-/// 把确认请求显示到弹窗上。
-fn emit_confirm(shared: &SharedState, r: &ConfirmRequest) {
-    let pending = shared.lock().unwrap().pending.clone();
-    if let Some(p) = pending {
-        if let Some(app) = tauri::AppHandle::try_current() {
-            if let Some(w) = app.get_webview_window(crate::CONFIRM_LABEL) {
-                let _ = w.show();
-                let _ = w.set_focus();
-                let _ = app.emit("confirm", p);
-            }
-        }
-    }
-    let _ = r;
-}
-
-// ---------------------------------------------------------------- UI 侧入口
-
-pub fn start(app: tauri::AppHandle, shared: SharedState, s: Settings) -> Result<(), String> {
-    {
-        let mut g = shared.lock().unwrap();
-        if g.running {
-            return Err("已经在跑".into());
-        }
-        g.running = true;
-        g.pending = None;
-    }
-    let (tx, rx) = mpsc::channel();
-    shared.lock().unwrap().tx = Some(tx);
-    let app2 = app.clone();
-    std::thread::spawn(move || {
-        let result = run_session(app2.clone(), shared.clone(), s, rx);
-        {
-            let mut g = shared.lock().unwrap();
-            g.running = false;
-            g.tx = None;
-            g.confirm = None;
-            g.pending = None;
-        }
-        if let Err(e) = result {
-            emit(&app2, UiEvent::Error { message: e });
-        }
-        emit(&app2, UiEvent::Stopped { message: "已停止".into() });
+    let n = &item.numbers;
+    let mut out = json!({
+        "verb": item.verb,
+        "id": item.id,
+        "text": item.text,
+        "color": item.color,
+        "keep": item.keep,
+        "width": item.width,
+        "straight": item.straight,
+        "origin": [map.region[0], map.region[1]],
     });
-    Ok(())
-}
-
-pub fn stop(app: &tauri::AppHandle) {
-    let shared = app.state::<SharedState>().inner().clone();
-    let tx = shared.lock().unwrap().tx.clone();
-    if let Some(tx) = tx {
-        let _ = tx.send(UiMsg::Stop);
+    match item.verb.as_str() {
+        "box" | "highlight" | "ellipse" => {
+            let r = match item.rect {
+                Some([x, y, w, h]) => rect(x, y, w, h)?,
+                None => rect(n[0], n[1], n[2], n[3])?,
+            };
+            out["rect"] = json!(r);
+        }
+        "circle" => {
+            let (cx, cy, r) = match item.rect {
+                Some([x, y, w, h]) => (x + w / 2, y + h / 2, (w.max(h) / 2).max(1)),
+                None => (n[0], n[1], n[2]),
+            };
+            out["center"] = json!(pt(cx, cy)?);
+            out["radius"] = json!(r as f64 * sx);
+        }
+        "line" | "arrow" => {
+            let (a, b) = match item.rect {
+                Some([x, y, w, h]) => (pt(x, y)?, pt(x + w / 2, y + h / 2)?),
+                None => (pt(n[0], n[1])?, pt(n[2], n[3])?),
+            };
+            out["points"] = json!([a, b]);
+        }
+        "stroke" => {
+            let mut pts = Vec::new();
+            for c in n.chunks(2) {
+                pts.push(pt(c[0], c[1])?);
+            }
+            out["points"] = json!(pts);
+        }
+        "step" => {
+            let (k, p) = match item.rect {
+                Some([x, y, w, h]) => (n.first().copied().unwrap_or(1), pt(x + w / 2, y + h / 2)?),
+                None => (n[0], pt(n[1], n[2])?),
+            };
+            out["k"] = json!(k);
+            out["point"] = json!(p);
+        }
+        "label" | "card" | "text" => {
+            let p = match item.rect {
+                Some([x, y, w, h]) => pt(x + w / 2, y + h / 2)?,
+                None => pt(n[0], n[1])?,
+            };
+            out["point"] = json!(p);
+        }
+        "pen" | "marker" => {
+            let (mut x, mut y) = (n[0], n[1]);
+            let mut pts = vec![pt(x, y)?];
+            for c in n[2..].chunks(2) {
+                x += c[0];
+                y += c[1];
+                pts.push(pt(x, y)?);
+            }
+            out["points"] = json!(pts);
+        }
+        "answer" => {
+            if n.len() == 2 {
+                out["point"] = json!(pt(n[0], n[1])?);
+            }
+        }
+        other => return Err(format!("bad_command: cannot draw {other}")),
     }
+    Ok(out)
 }
 
-pub fn send_text(app: &tauri::AppHandle, text: String) -> Result<(), String> {
-    let shared = app.state::<SharedState>().inner().clone();
-    let tx = shared.lock().unwrap().tx.clone().ok_or("没有在跑的会话")?;
-    tx.send(UiMsg::Text(text)).map_err(|e| e.to_string())
-}
-
-pub fn talk(app: &tauri::AppHandle, on: bool) -> Result<(), String> {
-    let shared = app.state::<SharedState>().inner().clone();
-    let tx = shared.lock().unwrap().tx.clone().ok_or("没有在跑的会话")?;
-    tx.send(UiMsg::Talk(on)).map_err(|e| e.to_string())
-}
-
-pub fn draw_event(app: &tauri::AppHandle, kind: &str) -> Result<(), String> {
-    let shared = app.state::<SharedState>().inner().clone();
-    let tx = shared.lock().unwrap().tx.clone().ok_or("没有在跑的会话")?;
-    tx.send(UiMsg::Draw(kind.to_string())).map_err(|e| e.to_string())
-}
-
-pub fn set_draw_enabled(app: &tauri::AppHandle, enabled: bool) {
-    let shared = app.state::<SharedState>().inner().clone();
-    {
-        let mut g = shared.lock().unwrap();
-        g.draw_enabled = enabled;
+/// `ink.draw` 的 params（帧像素）→ 全局点。
+fn to_global_params(params: &Value, map: &Mapping) -> Result<Value, String> {
+    let mut out = params.clone();
+    let obj = out.as_object_mut().ok_or("bad ink params")?;
+    let sx = map.region[2] / map.frame[0] as f64;
+    let sy = map.region[3] / map.frame[1] as f64;
+    for (kx, ky) in [("x", "y"), ("x1", "y1"), ("x2", "y2")] {
+        let pair = (obj.get(kx).and_then(Value::as_i64), obj.get(ky).and_then(Value::as_i64));
+        if let (Some(x), Some(y)) = pair {
+            let (gx, gy) = map.to_global(x, y)?;
+            obj.insert(kx.into(), json!(gx));
+            obj.insert(ky.into(), json!(gy));
+        }
     }
-    if let Some(tx) = shared.lock().unwrap().tx.clone() {
-        let _ = tx.send(UiMsg::DrawEnabled(enabled));
+    for (key, scale) in [("w", sx), ("h", sy)] {
+        let v = obj.get(key).and_then(Value::as_i64);
+        if let Some(v) = v {
+            obj.insert(key.into(), json!(v as f64 * scale));
+        }
     }
-    let _ = app.emit("draw-enabled", serde_json::json!({ "enabled": enabled }));
-}
-
-pub fn confirm_reply(app: &tauri::AppHandle, approved: bool) {
-    let shared = app.state::<SharedState>().inner().clone();
-    let tx = shared.lock().unwrap().confirm.take();
-    {
-        let mut g = shared.lock().unwrap();
-        g.pending = None;
+    let pts = obj.get("points").and_then(Value::as_array).cloned();
+    if let Some(pts) = pts {
+        let mut converted = Vec::new();
+        for p in pts {
+            let arr = p.as_array().ok_or("bad ink point")?;
+            if arr.len() != 2 {
+                return Err("bad ink point".into());
+            }
+            let x = arr[0].as_i64().ok_or("bad ink point")?;
+            let y = arr[1].as_i64().ok_or("bad ink point")?;
+            let (gx, gy) = map.to_global(x, y)?;
+            converted.push(json!([gx, gy]));
+        }
+        obj.insert("points".into(), json!(converted));
     }
-    if let Some(tx) = tx {
-        let _ = tx.send(approved);
-    }
-    if let Some(w) = app.get_webview_window(crate::CONFIRM_LABEL) {
-        let _ = w.hide();
-    }
-}
-
-pub fn pending_confirm(app: &tauri::AppHandle) -> Option<PendingConfirm> {
-    let shared = app.state::<SharedState>().inner().clone();
-    shared.lock().unwrap().pending.clone()
+    Ok(out)
 }

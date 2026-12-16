@@ -1,21 +1,28 @@
 [package]
-name = "freefall-windows"
+name = "sky-agent"
 version = "0.1.0"
+description = "Windows 语音 + 屏幕智能体：Tauri 壳，接 freefall 客户端核心与 Python brain"
 edition = "2021"
+license = "MIT"
 publish = false
-
-[lib]
-path = "src/main.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
-freefall-client-core = { path = "../clients/core" }
-freefall-windows = { path = "../clients/windows" }
-tauri = { version = "2", features = ["tray-icon", "image-png"] }
-tauri-plugin-global-shortcut = "2"
+# 托盘图标用 tauri 自带的 tray API。
+tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-keyring = { version = "3", features = ["windows-native"] }
+# 麦克风采集（WASAPI）。采集到的 PCM 由会话线程发给 brain。
 cpal = "0.15"
+# API key 存 Windows 凭据管理器，不落配置文件。
+keyring = { version = "3", features = ["windows-native"] }
+
+# 客户端核心（协议、会话、安全闸、绘制接缝）与 Windows 后端（WGC / UIA / SendInput）。
+# 两个 crate 的版本等字段继承自 clients/Cargo.toml 那个工作区。
+freefall-client-core = { path = "../clients/core" }
+freefall-windows = { path = "../clients/windows" }
+
+[profile.release]
+opt-level = 2
