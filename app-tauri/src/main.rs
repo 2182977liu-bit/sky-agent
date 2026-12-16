@@ -105,6 +105,15 @@ fn set_draw_enabled(state: tauri::State<'_, AppState>, enabled: bool) {
     state.draw.store(enabled, Ordering::SeqCst);
 }
 
+/// 界面用来判断是不是安装版（自带 brain 运行时）还是源码运行。
+#[tauri::command]
+fn runtime_status(app: AppHandle) -> serde_json::Value {
+    match brain::bundled_python(&app) {
+        Some(p) => serde_json::json!({ "bundled": true, "python": p.to_string_lossy() }),
+        None => serde_json::json!({ "bundled": false, "python": "" }),
+    }
+}
+
 fn start(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     let s = state.settings.lock().map_err(|_| "状态锁坏了".to_string())?.clone();
@@ -123,6 +132,7 @@ fn start(app: &AppHandle) -> Result<(), String> {
             }
         }
         let b = brain::start(
+            brain::bundled_python(app).as_deref(),
             &s.python,
             &s.provider,
             &s.decider,
@@ -245,7 +255,8 @@ fn main() {
             confirm_reply,
             pending_confirm,
             draw_event,
-            set_draw_enabled
+            set_draw_enabled,
+            runtime_status
         ])
         .setup(|app| {
             let show = MenuItemBuilder::with_id("show", "打开面板").build(app)?;
