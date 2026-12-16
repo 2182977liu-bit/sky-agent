@@ -1,6 +1,16 @@
 --- a/src/freefall/providers/__init__.py
 +++ b/src/freefall/providers/__init__.py
-@@ -32,6 +32,10 @@
+@@ -26,5 +26,9 @@
+     "openrouter": "openrouter",
+     "deepseek": "deepseek",
++    # 豆包订阅：火山方舟 Coding Plan（OpenAI 兼容，见 ark.py）。
++    "ark": "ark",
++    "doubao-ark": "ark",
++    "coding-plan": "ark",
+     "vercel": "vercel",
+     "openai-compatible": "openai_compatible",
+     "ollama": "openai_compatible",
+@@ -32,6 +36,10 @@
      "vllm": "openai_compatible",
      "chatgpt": "chatgpt",
      "codex": "chatgpt",
@@ -11,7 +21,7 @@
      "fake": "fake",
  }
  
-@@ -60,7 +64,14 @@
+@@ -60,7 +68,14 @@
      mod_name = VENDORS.get(vendor)
      if mod_name is None:
          raise ValueError(f"unknown provider vendor {vendor!r}; known: {', '.join(sorted(VENDORS))}")

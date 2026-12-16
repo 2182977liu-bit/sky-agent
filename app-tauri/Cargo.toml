@@ -24,5 +24,9 @@ keyring = { version = "3", features = ["windows-native"] }
 freefall-client-core = { path = "../clients/core" }
 freefall-windows = { path = "../clients/windows" }
 
+# Job Object：app 退出/被杀时由系统直接清掉 brain、MCP 整棵子进程树。
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_JobObjects"] }
+
 [profile.release]
 opt-level = 2

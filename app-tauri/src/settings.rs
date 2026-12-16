@@ -31,6 +31,18 @@ pub struct Settings {
     pub start_brain: bool,
     /// 第一次打开的引导（选模型、贴 key）是否走完了。
     pub onboarded: bool,
+    /// 是否随 app 启动 MCP 服务（HTTP，仅回环），供豆包/其它 MCP 客户端控制。
+    #[serde(default)]
+    pub mcp_enabled: bool,
+    #[serde(default = "d_mcp_port")]
+    pub mcp_port: u16,
+    /// MCP HTTP 的 Bearer token（>=32 位可打印 ASCII）。仅存本机设置文件。
+    #[serde(default)]
+    pub mcp_token: String,
+}
+
+fn d_mcp_port() -> u16 {
+    8766
 }
 
 impl Default for Settings {
@@ -48,6 +60,9 @@ impl Default for Settings {
             draw_enabled: true,
             start_brain: true,
             onboarded: false,
+            mcp_enabled: false,
+            mcp_port: d_mcp_port(),
+            mcp_token: String::new(),
         }
     }
 }

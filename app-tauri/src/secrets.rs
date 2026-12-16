@@ -8,13 +8,15 @@ use keyring::Entry;
 const SERVICE: &str = "sky-agent";
 
 /// `(厂商前缀, 环境变量名)`，与 brain 的 `cli.KEY_ENV_FOR` 一致。
-pub const KEY_ENV: [(&str, &str); 6] = [
+pub const KEY_ENV: [(&str, &str); 7] = [
     ("openai", "OPENAI_API_KEY"),
     ("anthropic", "ANTHROPIC_API_KEY"),
     ("gemini", "GEMINI_API_KEY"),
     ("openrouter", "OPENROUTER_API_KEY"),
     ("deepseek", "DEEPSEEK_API_KEY"),
     ("vercel", "AI_GATEWAY_API_KEY"),
+    // 豆包订阅：火山方舟 Coding Plan 的 key。
+    ("ark", "ARK_API_KEY"),
 ];
 
 fn entry(name: &str) -> Result<Entry, String> {
