@@ -27,7 +27,7 @@ Windows 上的语音 + 屏幕智能体：Tauri 2 壳 + freefall 的客户端核�
 
 后台清理：brain 与 MCP 子进程都挂进 Windows Job Object（`KILL_ON_JOB_CLOSE`，`app-tauri/src/job.rs`）。
 app 正常退出、崩溃或被强杀，句柄一关整棵子进程树由系统直接结束；`FREEFALL_EXIT_WITH_APP` 的 stdin
-看门狗保留作第二道保险。卸载只删安装目录，`%APPDATA%\sky-agent` 的设置与日志会留下（想清就手动删）。
+看门狗保留作第二道保险。卸载会连 `%APPDATA%\sky-agent`（设置/日志）一起删掉（NSIS `customUnInstall` 钩子），不留残留。
 
 ## 自动出包（GitHub Actions，自组装上游源码）
 
@@ -80,7 +80,7 @@ clients/linux/       上游的 Linux 后端，未改动
 app-tauri/           本仓库新增的 Tauri 壳
 app/                 上游 macOS Swift 客户端，仅作协议与界面参考（不在本仓库，CI 组装时来自上游）
 protocol/            协议 JSON（freefall-protocol.v1.json，含 x-draw）
-packaging/           stage-brain.ps1（组装内置 brain 运行时）、make-icons.py（生成 .ico）
+packaging/           stage-brain.ps1（组装内置 brain 运行时）、make-icons.py（生成 .ico）、installer-hooks.nsh（卸载清用户数据）
 patches/             对上游已有文件的 unified diff（CI 用 git apply 打上）
 .github/workflows/   build-windows.yml（自组装 + 编译 NSIS 安装包 + 发 Release + 推 ci-logs）
 tests/ scripts/      上游测试与脚本（不在本仓库，CI 组装时来自上游）
