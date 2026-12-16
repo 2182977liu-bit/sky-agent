@@ -156,9 +156,6 @@ fn set_mcp(app: AppHandle, enabled: bool) -> Result<(), String> {
         let state = app.state::<AppState>();
         let mut s = state.settings.lock().map_err(|_| "状态锁坏了".to_string())?;
         s.mcp_enabled = enabled;
-        if enabled && s.mcp_token.len() < 32 {
-            s.mcp_token = new_token();
-        }
         settings::save(&s)?;
     }
     sync_mcp(&app)
@@ -186,7 +183,12 @@ fn new_token() -> String {
 fn sync_mcp(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     let (enabled, mcp_port, brain_port, token, python) = {
-        let s = state.settings.lock().map_err(|_| "状态锁坏了".to_string())?;
+        let mut s = state.settings.lock().map_err(|_| "状态锁坏了".to_string())?;
+        // 首次开启（或设置里 token 为空）时生成并落盘，保证子进程拿得到合法 token。
+        if s.mcp_enabled && s.mcp_token.len() < 32 {
+            s.mcp_token = new_token();
+            settings::save(&s)?;
+        }
         (s.mcp_enabled, s.mcp_port, s.brain_port, s.mcp_token.clone(), s.python.clone())
     };
     let mut slot = state.mcp.lock().map_err(|_| "状态锁坏了".to_string())?;
