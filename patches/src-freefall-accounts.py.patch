@@ -1,0 +1,31 @@
+--- a/src/freefall/accounts.py
++++ b/src/freefall/accounts.py
+@@ -12,10 +12,12 @@
+   tokens; the CLI keeps its own state. The output is reduced to a category and
+   dropped (it can hold an email address or a masked key).
+ 
+-Only a ChatGPT sign-in can be used as a model today (`chatgpt:`). Anthropic's
++Only a ChatGPT sign-in can be used as a model upstream (`chatgpt:`): Anthropic's
+ terms do not let other apps route requests through a Claude Free, Pro, Max or
+ Ultra plan, so a signed-in Claude Code leads to an Anthropic API key instead.
+-There is no Antigravity route yet. Kept in step with
++This fork adds `claudecode:` (providers/claude_code.py, ported from
++open-skydive), which does route through that CLI; the terms question is the
++user's call. There is no Antigravity route yet. Kept in step with
+ app/Sources/FreefallCore/AgentAccounts.swift.
+ """
+ 
+@@ -119,9 +121,10 @@
+         if folder in seen or not chatgpt._safe_owner(Path(folder)):
+             continue
+         seen.add(folder)
+-        found = chatgpt.trusted_executable(os.path.join(folder, cli.binary))
+-        if found:
+-            return found
++        for name in chatgpt._binary_names(cli.binary):
++            found = chatgpt.trusted_executable(os.path.join(folder, name))
++            if found:
++                return found
+     return None
+ 
+ 

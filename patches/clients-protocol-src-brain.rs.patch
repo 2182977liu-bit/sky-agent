@@ -1,0 +1,23 @@
+--- a/clients/protocol/src/brain.rs
++++ b/clients/protocol/src/brain.rs
+@@ -326,6 +326,20 @@
+     Resumed,
+ }
+ 
++impl DrawKind {
++    /// Wire name to variant, for callers that hold the name as text.
++    pub fn parse(s: &str) -> Option<DrawKind> {
++        match s {
++            "cleared" => Some(DrawKind::Cleared),
++            "dismissed" => Some(DrawKind::Dismissed),
++            "moved" => Some(DrawKind::Moved),
++            "paused" => Some(DrawKind::Paused),
++            "resumed" => Some(DrawKind::Resumed),
++            _ => None,
++        }
++    }
++}
++
+ #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+ #[serde(rename_all = "lowercase")]
+ pub enum DrawBy {

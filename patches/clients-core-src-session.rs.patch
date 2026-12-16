@@ -1,0 +1,295 @@
+--- a/clients/core/src/session.rs
++++ b/clients/core/src/session.rs
+@@ -12,10 +12,12 @@
+ use serde_json::{Value, json};
+ 
+ use crate::backend::{AxAction, Backends};
++use crate::draw::{self, DrawItem, DrawLine, Drawer};
+ use crate::lines::{self, Line};
+ use crate::media::{self, MediaKind};
+ use crate::plan::{self, Mapping};
+ use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
++use crate::protocol::brain::{DrawBy, DrawEvent, DrawKind, InkDraw};
+ use crate::protocol::*;
+ use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+ use crate::transport::{Incoming, Transport};
+@@ -49,6 +51,14 @@
+ /// Drains the user's input since the last call (the OS monitor).
+ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
+ 
++/// 确认弹窗：在会话线程上阻塞到用户回答（`true` = 批准）。没有它时按
++/// `ClientConfig::confirm` 的策略回答（无界面的客户端一律拒绝）。
++pub type ConfirmHandler = Box<dyn FnMut(&ConfirmRequest) -> bool>;
++/// brain 的语音输出，PCM16 24 kHz 单声道。
++pub type VoiceSink = Box<dyn FnMut(&[u8])>;
++/// `open "name"` 的启动器（Windows 上是 ShellExecute）。
++pub type Launcher = Box<dyn FnMut(&str) -> Result<(), String>>;
++
+ const KEEP_FRAMES: usize = 16;
+ const KEEP_TABLES: usize = 8;
+ 
+@@ -82,6 +92,12 @@
+     pub said: Vec<String>,
+     pub labels: Vec<String>,
+     pub results: Vec<CommandResult>,
++    /// 有界面时才设：确认弹窗、绘制层、语音输出、`open` 启动器。
++    confirm: Option<ConfirmHandler>,
++    drawer: Option<Box<dyn Drawer>>,
++    voice: Option<VoiceSink>,
++    launcher: Option<Launcher>,
++    audio_seq: u32,
+ }
+ 
+ impl<T: Transport> Client<T> {
+@@ -110,6 +126,11 @@
+             said: Vec::new(),
+             labels: Vec::new(),
+             results: Vec::new(),
++            confirm: None,
++            drawer: None,
++            voice: None,
++            launcher: None,
++            audio_seq: 0,
+         }
+     }
+ 
+@@ -145,6 +166,14 @@
+         if target_app.is_some() {
+             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+         }
++        if self.drawer.is_some() {
++            // 有绘制层才声明 `draw`；`draw.visible`（让模型看见自己的笔迹）v1 不声明，
++            // 免得绘制内容混进发给模型的帧。
++            capabilities.push("draw".to_string());
++        }
++        if self.voice.is_some() {
++            capabilities.push("voice.out".to_string());
++        }
+         // The brain uses the first display until the frame metadata arrives.
+         let mut displays = self.b.capture.displays();
+         if self.cfg.platform.as_deref() == Some("windows")
+@@ -182,6 +211,57 @@
+         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
+     }
+ 
++    /// 一帧麦克风音频（PCM16 24 kHz 单声道）。说完后发 [`Client::end_audio`]。
++    pub fn send_audio(&mut self, pcm: &[u8]) -> Result<(), String> {
++        if pcm.is_empty() {
++            return Ok(());
++        }
++        self.audio_seq += 1;
++        let seq = self.audio_seq;
++        self.t
++            .send_binary(media::encode(MediaKind::AudioIn, self.now(), seq, pcm))
++    }
++
++    /// 按下说话结束：brain 把攒下的音频送去转写并开始任务。
++    pub fn end_audio(&mut self) -> Result<(), String> {
++        self.send(ev::INPUT_AUDIO_END, &json!({}))
++    }
++
++    /// 确认弹窗：返回 `true` 批准。
++    pub fn set_confirm_handler(&mut self, handler: ConfirmHandler) {
++        self.confirm = Some(handler);
++    }
++
++    /// 屏幕绘制层。
++    pub fn set_drawer(&mut self, drawer: Box<dyn Drawer>) {
++        self.drawer = Some(drawer);
++    }
++
++    /// 播放 brain 的语音输出。
++    pub fn set_voice_sink(&mut self, sink: VoiceSink) {
++        self.voice = Some(sink);
++    }
++
++    /// `open "name"` 的启动器。
++    pub fn set_launcher(&mut self, launcher: Launcher) {
++        self.launcher = Some(launcher);
++    }
++
++    /// 用户动了绘制（Esc 清空、关掉一项、暂停）：告诉 brain。
++    pub fn report_draw_event(&mut self, kind: DrawKind, ids: Option<Vec<String>>) -> Result<(), String> {
++        if self.drawer.is_none() {
++            return Ok(());
++        }
++        self.send(
++            ev::DRAW_EVENT,
++            &DrawEvent {
++                kind,
++                ids,
++                by: Some(DrawBy::User),
++            },
++        )
++    }
++
+     /// Capture and send one frame if the scope allows it, then the target's
+     /// element table (Private mode). Returns whether a frame was sent.
+     pub fn capture_once(&mut self) -> Result<bool, String> {
+@@ -291,7 +371,15 @@
+         let text = match self.t.recv(timeout)? {
+             // Only when nothing has arrived: a stop already sent comes first.
+             None => return self.run_queue().map(|_| None),
+-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
++            Some(Incoming::Binary(bytes)) => {
++                // brain 的语音输出（kind 3）；别的二进制帧不是发给客户端的。
++                if let Ok((MediaKind::VoiceOut, _ts, _seq, pcm)) = media::decode(&bytes)
++                    && let Some(sink) = self.voice.as_mut()
++                {
++                    sink(pcm);
++                }
++                return Ok(None);
++            }
+             Some(Incoming::Closed) => return Err("brain closed the session".into()),
+             Some(Incoming::Text(t)) => t,
+         };
+@@ -320,7 +408,15 @@
+                 self.run_queue()?;
+             }
+             BrainEvent::ConfirmRequest(r) => {
+-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
++                let approved = if self.stopped {
++                    false
++                } else if let Some(handler) = self.confirm.as_mut() {
++                    // 有界面：弹窗问用户。阻塞期间会话不再收 brain 的消息，
++                    // 所以弹窗自己要有倒计时和「取消」。
++                    handler(r)
++                } else {
++                    self.cfg.confirm == ConfirmPolicy::Approve
++                };
+                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
+                 self.send(
+                     ev::CONFIRM_REPLY,
+@@ -330,6 +426,14 @@
+                     },
+                 )?;
+             }
++            BrainEvent::Ink(ink) => {
++                if let Some(drawer) = self.drawer.as_mut() {
++                    let map = self.frames.back().map(|(_, m)| *m);
++                    if let Err(e) = drawer.ink(ink, map) {
++                        self.log.push(format!("ink: {e}"));
++                    }
++                }
++            }
+             BrainEvent::AxQuery(q) => {
+                 // Only the bound target's elements; without one, nothing (no other app is read).
+                 let (elements, frame) = match (self.binding(), self.frames.back().map(|(_, m)| *m)) {
+@@ -418,6 +522,10 @@
+             return Err("bad_command: stopped by the user".into());
+         }
+         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
++        // 绘制不投递输入，Guide 模式也画，所以不受模式闸门管。
++        if let Line::Draw(d) = &line {
++            return self.run_draw(c, d);
++        }
+         if !line.posts_input() {
+             return Ok(json!({ "via": "noop" }));
+         }
+@@ -513,9 +621,9 @@
+     }
+ 
+     /// `open "name"`: no input events. A session with a target app opens only
+-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
+-    /// have no launcher yet, so acting says so instead of acknowledging it.
+-    fn open(&self, name: &str) -> Result<Value, String> {
++    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; a client with a
++    /// launcher opens it, one without says so instead of acknowledging it.
++    fn open(&mut self, name: &str) -> Result<Value, String> {
+         let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
+         if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
+             && app(name) != app(target)
+@@ -525,9 +633,81 @@
+         if self.cfg.mode == Mode::DryRun {
+             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
+         }
+-        Err("bad_command: this client cannot open apps or folders yet".into())
++        match self.launcher.as_mut() {
++            Some(launch) => {
++                launch(name)?;
++                Ok(json!({ "via": "noop" }))
++            }
++            None => Err("bad_command: this client cannot open apps or folders yet".into()),
++        }
+     }
+ 
++    /// 一条绘制行：解析元素引用、避开密码框、交给绘制层，永不投递输入。
++    fn run_draw(&mut self, c: &WireCommand, d: &DrawLine) -> Result<Value, String> {
++        if self.drawer.is_none() {
++            return Err("bad_command: this client does not draw".into());
++        }
++        if d.verb == "clear" {
++            self.drawer.as_mut().unwrap().clear()?;
++            self.send(
++                ev::DRAW_EVENT,
++                &DrawEvent {
++                    kind: DrawKind::Cleared,
++                    ids: None,
++                    by: Some(DrawBy::Client),
++                },
++            )?;
++            return Ok(json!({ "via": "overlay" }));
++        }
++        let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
++        let map = self
++            .frames
++            .iter()
++            .find(|(s, _)| *s == seq)
++            .map(|(_, m)| *m)
++            .ok_or("no_frame_mapping")?;
++        if d.verb == "erase" {
++            let id = d.id.clone().ok_or("bad_command: erase needs @id")?;
++            self.drawer.as_mut().unwrap().erase(&id)?;
++            return Ok(json!({ "via": "overlay" }));
++        }
++        let rect = match d.element {
++            Some(n) => Some(self.element_rect(c, n)?),
++            None => None,
++        };
++        let item = DrawItem {
++            verb: d.verb.clone(),
++            numbers: d.numbers.clone(),
++            rect,
++            text: d.text.clone(),
++            id: d.id.clone(),
++            color: d.color.clone(),
++            keep: d.keep,
++            width: d.width,
++            straight: d.straight,
++        };
++        // 密码框上不画：只读它的框，不读它的值。
++        if let (Some(target), Some(box_)) = (self.binding(), draw::bbox(&item)) {
++            let tree = self.b.ax.tree(target, map.region, map.frame)?;
++            if secure_overlaps(&tree, box_) {
++                return Err("draw_secure_field".into());
++            }
++        }
++        self.drawer.as_mut().unwrap().draw(&item, &map)?;
++        Ok(json!({ "via": "overlay" }))
++    }
++
++    /// `#N` 在命名表里的矩形 `[x, y, w, h]`（帧像素）。
++    fn element_rect(&self, c: &WireCommand, n: u32) -> Result<[i64; 4], String> {
++        let r = c.element.as_ref().ok_or("stale_target")?;
++        if r.n != n {
++            return Err("bad_command: element id differs from the table reference".into());
++        }
++        let (_, table) = self.tables.iter().find(|(t, _)| *t == r.table).ok_or("stale_target")?;
++        let el = table.iter().find(|e| e.n == Some(n)).ok_or("stale_target")?;
++        Ok([el.x, el.y, el.w, el.h])
++    }
++
+     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
+         let target = self.binding().ok_or("no_target_app")?;
+         let r = c.element.as_ref().ok_or("bad_command: element line without a table")?;
+@@ -662,4 +842,10 @@
+     fn drop(&mut self) {
+         let _ = self.release_input();
+     }
++}
++
++/// 树里有没有密码框与 `box_`（帧像素）相交。
++fn secure_overlaps(tree: &[privacy::AxNode], box_: [i64; 4]) -> bool {
++    tree.iter()
++        .any(|n| (n.secure && draw::overlaps(n.rect, box_)) || secure_overlaps(&n.children, box_))
++}

@@ -1,0 +1,92 @@
+--- a/src/freefall/providers/chatgpt.py
++++ b/src/freefall/providers/chatgpt.py
+@@ -47,6 +47,7 @@
+ from typing import Any, AsyncIterator, Callable, Sequence
+ 
+ from .. import __version__
++from . import wincli
+ from .base import Delta, Frame, Message, ProviderError, StreamTiming, ToolSpec
+ 
+ TOOL_NAME = "freefall_commands"
+@@ -146,21 +147,35 @@
+         str(home / ".cargo/bin"),
+     ]
+     dirs += sorted(glob(str(home / ".nvm/versions/node/*/bin")), reverse=True)
++    if wincli.available():
++        dirs += wincli.candidate_dirs(home)
+     return dirs
+ 
+ 
++def _binary_names(binary: str) -> list[str]:
++    """Windows: `codex.exe`, or the `codex.cmd` shim an npm install leaves."""
++    return wincli.names(binary) if wincli.available() else [binary]
++
++
+ def ownership_issue() -> str | None:
+     """Windows needs a native ownership check before we can trust a CLI."""
+     if not hasattr(os, "getuid"):
++        # Windows has its own (weaker) rule in `wincli`; see that module.
+         return (
+-            "Freefall could not find a trusted Codex CLI because file ownership checks "
+-            "are unavailable on this platform. Choose another provider."
++            None
++            if wincli.available()
++            else (
++                "Freefall could not find a trusted Codex CLI because file ownership checks "
++                "are unavailable on this platform. Choose another provider."
++            )
+         )
+     return None
+ 
+ 
+ def _safe_owner(path: Path) -> bool:
+     """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
++    if wincli.available():
++        return wincli.safe_owner(path)
+     if ownership_issue():
+         return False
+     try:
+@@ -225,9 +240,10 @@
+         if folder in seen or not _safe_owner(Path(folder)):
+             continue
+         seen.add(folder)
+-        found = trusted_executable(os.path.join(folder, "codex"))
+-        if found:
+-            return found
++        for name in _binary_names("codex"):
++            found = trusted_executable(os.path.join(folder, name))
++            if found:
++                return found
+     return None
+ 
+ 
+@@ -261,13 +277,22 @@
+     `codex` was found, where it really lives (an npm install runs
+     `#!/usr/bin/env node`), the usual install folders and the system ones."""
+     env = os.environ if env is None else env
+-    out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
+-    folders = [
+-        os.path.dirname(codex),
+-        os.path.dirname(os.path.realpath(codex)),
+-        *_candidate_dirs(home or Path.home()),
+-        *_SYSTEM_PATH,
+-    ]
++    if wincli.available():
++        out = {k: v for k, v in env.items() if k.upper() in wincli.ENV_KEEP or k.startswith("LC_")}
++        folders = [
++            os.path.dirname(codex),
++            os.path.dirname(os.path.realpath(codex)),
++            *wincli.candidate_dirs(home or Path.home()),
++            *wincli.system_dirs(),
++        ]
++    else:
++        out = {k: v for k, v in env.items() if k in _ENV_KEEP or k.startswith("LC_")}
++        folders = [
++            os.path.dirname(codex),
++            os.path.dirname(os.path.realpath(codex)),
++            *_candidate_dirs(home or Path.home()),
++            *_SYSTEM_PATH,
++        ]
+     path: list[str] = []
+     for f in folders:
+         if f not in path and os.path.isdir(f) and _safe_owner(Path(f)):

@@ -1,0 +1,12 @@
+--- a/src/freefall/cli.py
++++ b/src/freefall/cli.py
+@@ -75,6 +75,9 @@
+         "whisper-local",
+         "chatgpt",
+         "codex",
++        "claudecode",
++        "claude-code",
++        "claude-plan",
+         "parakeet",
+         "canary",
+         "whisper",

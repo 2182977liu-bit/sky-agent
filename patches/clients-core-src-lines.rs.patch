@@ -1,0 +1,59 @@
+--- a/clients/core/src/lines.rs
++++ b/clients/core/src/lines.rs
+@@ -15,12 +15,13 @@
+ //! `type hello` arrive like that and must mean here what the brain checked.
+ //! Element lines always arrive in the form above.
+ //!
+-//! TODO(draw): drawing on screen (box, circle, arrow, step, label, card, pen,
+-//! marker, erase, clear, answer; `x-draw` in protocol/freefall-protocol.v1.json
+-//! and docs/draw.md) is not implemented on Windows and Linux yet. These clients
+-//! do not send the `draw` capability, so the brain sends them only `point` and
+-//! the v1 ink lines; an overlay per display, the checks and `draw.event` come later.
++//! 绘制：上游的 Windows/Linux 客户端不画（box, circle, arrow, step, label,
++//! card, pen, marker, erase, clear, answer；见 `protocol/freefall-protocol.v1.json`
++//! 的 `x-draw`）。本仓库把绘制行解析成 [`crate::draw::DrawLine`]，由会话交给
++//! [`crate::draw::Drawer`]；没有绘制层时这些行按 `bad_command` 拒掉。
+ 
++use crate::draw::{self, DrawLine};
++
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+ pub enum Button {
+     Left,
+@@ -90,6 +91,8 @@
+     NoInput {
+         verb: String,
+     },
++    /// 屏幕绘制：画出形状、墨迹或答案卡，永不投递输入（见 [`crate::draw`]）。
++    Draw(DrawLine),
+ }
+ 
+ pub const MAX_TYPE_CHARS: usize = 2_000;
+@@ -114,7 +117,7 @@
+         }
+     }
+     pub fn posts_input(&self) -> bool {
+-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
++        !matches!(self, Line::NoInput { .. } | Line::Wait { .. } | Line::Draw(_))
+     }
+ }
+ 
+@@ -126,7 +129,7 @@
+ 
+ /// A whole or decimal number in the i32 range, rounded half to even like the
+ /// Python and Swift parsers. No exponents.
+-fn int(tok: Option<&str>) -> Result<i64, String> {
++pub(crate) fn int(tok: Option<&str>) -> Result<i64, String> {
+     let t = tok.ok_or("missing number")?;
+     let unsigned = t.strip_prefix('-').unwrap_or(t);
+     let (whole, part) = unsigned.split_once('.').unwrap_or((unsigned, "0"));
+@@ -259,6 +262,10 @@
+         return element(verb, right, rest);
+     }
+     let quoted = rest.strip_prefix(':').unwrap_or(rest); // `type: "text"` is accepted too
++    // 绘制行先走绘制解析（box/circle/arrow/…），其余按输入语法。
++    if let Some(d) = draw::parse(&verb, rest) {
++        return Ok(Line::Draw(d?));
++    }
+     let mut toks = tokens(rest);
+     Ok(match verb {
+         "move" => Line::Move {
