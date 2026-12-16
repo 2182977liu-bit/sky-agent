@@ -410,6 +410,8 @@ fn main() {
                 .title("Sky Agent")
                 .inner_size(460.0, 760.0)
                 .build()?;
+            // MCP 若已开启，随 app 启动，不必等点“开始”。
+            let _ = sync_mcp(app.handle());
             Ok(())
         })
         .build(tauri::generate_context!())
