@@ -6,8 +6,8 @@ Windows 上的语音 + 屏幕智能体：Tauri 2 壳 + freefall 的客户端核�
 自带 Rust 的 Windows/Linux 客户端骨架），另外从 [Anil-matcha/open-skydive](https://github.com/Anil-matcha/open-skydive)
 移植了 `claudecode:` provider。来源与逐文件改动见 [`NOTICE.md`](NOTICE.md)。
 
-> **状态：本地没有编译、没有运行、没有在真机 Windows 上验证过；安装包由 GitHub Actions 编译。**
-> 构建报错就按 `ci-logs` 分支里的日志改，改完推 main 自动重跑，直到 Releases 里出现安装包。
+> **状态：安装包由 GitHub Actions 编译；build-8 已在本机真机静默安装、内置 Python runtime 导入验证通过。**
+> 界面点击自动化受本机 GUI 自动化基础设施限制没跑完；构建报错就按 `ci-logs` 分支里的日志改，改完推 main 自动重跑。
 
 > **仓库内容**：本仓库是 freefall 的增量——新增文件按原路径存放，对上游已有文件的改动在
 > [`patches/`](patches/)。GitHub 上看不到 `src/freefall/brain/`、`clients/windows/src/win/`、
@@ -20,10 +20,14 @@ Windows 上的语音 + 屏幕智能体：Tauri 2 壳 + freefall 的客户端核�
 2. 双击安装（按当前用户装，不需要管理员权限）。安装包**自带 brain 运行时**（内嵌 Python + freefall + 依赖），
    不需要另装 Python、Rust 或任何命令。
 3. 安装包未签名，Windows SmartScreen 可能拦一下：点“更多信息 → 仍要运行”。
-4. 打开 Sky Agent，跟着首次引导选模型（Demo 免 key / ChatGPT 订阅 / Claude 订阅 / API key / 本机 Ollama），
-   点“完成，开始使用”，再点“开始”。高级设置默认折叠在下面，平时不用碰。
+4. 打开 Sky Agent，跟着首次引导选模型（Demo 免 key / 豆包订阅 / ChatGPT 订阅 / Claude 订阅 / API key / 本机 Ollama），
+   点“完成，开始使用”，再点“开始”。设置默认折叠，平时不用碰。
 
-运行时文件：`%APPDATA%\dev.sky.agent\settings.json`、`%APPDATA%\dev.sky.agent\brain.log`；API key 存 Windows 凭据管理器（服务名 `sky-agent`）。
+运行时文件：`%APPDATA%\sky-agent\settings.json`、`brain.log`、`mcp.log`；API key 存 Windows 凭据管理器（服务名 `sky-agent`）。
+
+后台清理：brain 与 MCP 子进程都挂进 Windows Job Object（`KILL_ON_JOB_CLOSE`，`app-tauri/src/job.rs`）。
+app 正常退出、崩溃或被强杀，句柄一关整棵子进程树由系统直接结束；`FREEFALL_EXIT_WITH_APP` 的 stdin
+看门狗保留作第二道保险。卸载只删安装目录，`%APPDATA%\sky-agent` 的设置与日志会留下（想清就手动删）。
 
 ## 自动出包（GitHub Actions，自组装上游源码）
 
@@ -49,6 +53,11 @@ cargo 缓存失败也保存（`cache-on-failure`），改错重跑不用冷编�
 `brain\python\python.exe`、源码树的 `app-tauri\brain-runtime\python\python.exe`，找到就用 `-I -B -m freefall.cli serve`
 启动，用户完全无感；都找不到才回落到手填的 Python 路径或 PATH 里的 `python`。
 
+**豆包订阅怎么接**：走火山方舟 Coding Plan 的 API key（`ark:` provider，`src/freefall/providers/ark.py`），
+Base URL 固定 `https://ark.cn-beijing.volces.com/api/coding/v3`（订阅额度口；`/api/v3` 会另计费，不用）。
+豆包 **CLI** 不接：它的非交互模式只收文本、自己带工具会动文件，喂不进截图，等于在智能体里再套一个
+会动手的智能体，既看不见屏幕也不安全。MCP 方向相反：是豆包等客户端来控制本程序，设置里开开关即可。
+
 ## 首版包含
 
 | 能力 | 实现 |
@@ -56,9 +65,9 @@ cargo 缓存失败也保存（`cache-on-failure`），改错重跑不用冷编�
 | 语音输入 | 壳里用 `cpal` 采麦克风（PCM16 24 kHz 单声道），按住说话松开后发 `input.audio.end`，由 brain 转写 |
 | drive 模式 + 确认弹窗 | 设置里勾选 drive 同意才允许真实鼠标键盘；brain 的 `confirm.request` 弹独立窗口，带倒计时和批准/拒绝 |
 | Guide 模式屏幕绘制 | 客户端声明 `draw` 能力；绘制行走 `clients/core/src/draw.rs` 解析，交给全屏透明覆盖层画，永不投递输入；密码框上不画 |
-| MCP Server | brain 自带：`python -m freefall mcp`（stdio）或 `--http 127.0.0.1:8766`（需 `FREEFALL_MCP_TOKEN`，32 位以上） |
-| 模型接入 | ChatGPT 订阅（`chatgpt`，跑本机 Codex CLI）、Claude 订阅（`claudecode`，跑本机 Claude Code CLI）、本地（`ollama:模型名`）、API key（`openrouter:` / `openai:` / `anthropic:` / `gemini:` / `deepseek:` / `vercel:`） |
-| 托盘 + 界面 | 首次打开的模型引导（Demo / ChatGPT 订阅 / Claude 订阅 / API key / Ollama），之后只有输入框、模式、开始/停止；provider/decider/stt/Python/端口/密钥/日志收进折叠的“高级设置” |
+| MCP Server | 设置里一键开关：壳拉起 `cli mcp --http 127.0.0.1:8766`，自动生成 Bearer token 并在界面展示 URL/token 供复制；MCP 客户端（豆包、Claude Desktop 等）加 Streamable HTTP 服务器即可 observe / run_task / act / decide / stop |
+| 模型接入 | 豆包订阅（`ark:模型`，方舟 Coding Plan 的 OpenAI 兼容口 `api/coding/v3`）、ChatGPT 订阅（`chatgpt`，跑本机 Codex CLI）、Claude 订阅（`claudecode`，跑本机 Claude Code CLI）、本地（`ollama:模型名`）、API key（`openrouter:` / `openai:` / `anthropic:` / `gemini:` / `deepseek:` / `vercel:`） |
+| 托盘 + 界面 | 首次引导选模型；主界面状态条 + 四段模式选择 + 输入框 + “它在做什么”动作流；设置抽屉含模型/MCP/会话绘制/运行时/密钥；确认弹窗独立置顶带倒计时 |
 
 ## 目录
 
@@ -111,8 +120,8 @@ python -m venv .venv
 
 ## 已知限制（如实）
 
-1. **本地什么都没编译过。** 安装包由 CI 编译；第一次构建可能要按 `ci-logs` 日志修几轮
-   （尤其 `app-tauri` 的 Tauri 2 API 细节和 `clients/core` 的新补丁）。
+1. **本机不做手工编译。** 安装包由 CI 编译；build-8 已真机安装并验证内置 runtime，
+   但界面全流程点击测试没跑完（本机 GUI 自动化不可用）。
    依赖锁沿用上游 `scripts/brain-lock-windows.txt`（和本仓库 `pyproject.toml` 的依赖完全一致）。
 2. **drive 模式未在真机验证。** 上游 `clients/core/src/runner.rs` 自己写着：drive 的修复
    "All are built and tested with fakes; none has run on Windows yet"。本仓库加的同意勾选和确认弹窗同样没跑过。
