@@ -292,4 +292,4 @@
 +fn secure_overlaps(tree: &[privacy::AxNode], box_: [i64; 4]) -> bool {
 +    tree.iter()
 +        .any(|n| (n.secure && draw::overlaps(n.rect, box_)) || secure_overlaps(&n.children, box_))
-+}
+ }
