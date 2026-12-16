@@ -29,6 +29,8 @@ pub struct Settings {
     pub draw_enabled: bool,
     /// 是否由本程序启动 brain（false = 连接已经在跑的 brain）。
     pub start_brain: bool,
+    /// 第一次打开的引导（选模型、贴 key）是否走完了。
+    pub onboarded: bool,
 }
 
 impl Default for Settings {
@@ -45,6 +47,7 @@ impl Default for Settings {
             drive_consent: false,
             draw_enabled: true,
             start_brain: true,
+            onboarded: false,
         }
     }
 }

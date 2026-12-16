@@ -1,8 +1,14 @@
 //! 启动和停止本机 brain：`python -m freefall serve`，只监听 127.0.0.1。
+//!
+//! 安装版里 brain 运行时（内嵌 Python + freefall + 依赖）随安装包放在资源目录
+//! `brain\python\python.exe`，用户什么都不用装；开发时才回落到手填的 Python 或 PATH。
 
+use std::ffi::OsString;
 use std::fs::File;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+
+use tauri::Manager;
 
 use crate::settings;
 
@@ -21,8 +27,32 @@ impl Brain {
     }
 }
 
-/// `python` 可以是解释器路径，也可以是空（回落到 `python`）。
+/// 随安装包一起装进来的 Python（或开发时 `packaging/stage-brain.ps1` 暂存的）。
+/// 依次找：资源目录 `brain\python\python.exe`、exe 同级的 `brain\python\python.exe`、
+/// 源码树的 `app-tauri\brain-runtime\python\python.exe`。
+pub fn bundled_python(app: &tauri::AppHandle) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(dir) = app.path().resource_dir() {
+        candidates.push(dir.join("brain").join("python").join("python.exe"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("brain").join("python").join("python.exe"));
+        }
+    }
+    candidates.push(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("brain-runtime")
+            .join("python")
+            .join("python.exe"),
+    );
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// 启动 brain。有内置运行时就用它（`-I -B` 隔离模式，不读用户 site-packages 和 PYTHONPATH）；
+/// 没有才用 `python` 参数或 PATH 里的 `python`。
 pub fn start(
+    bundled: Option<&Path>,
     python: &str,
     provider: &str,
     decider: &str,
@@ -31,9 +61,19 @@ pub fn start(
     port: u16,
     keys: &[(String, String)],
 ) -> Result<Brain, String> {
-    let exe = if python.trim().is_empty() { "python" } else { python.trim() };
-    let mut cmd = Command::new(exe);
-    cmd.args(["-m", "freefall", "serve", "--host", "127.0.0.1", "--port", &port.to_string()]);
+    let (exe, prefix): (PathBuf, Vec<OsString>) = match bundled {
+        Some(p) => (
+            p.to_path_buf(),
+            vec!["-I".into(), "-B".into(), "-m".into(), "freefall.cli".into(), "serve".into()],
+        ),
+        None => {
+            let exe = if python.trim().is_empty() { "python" } else { python.trim() };
+            (PathBuf::from(exe), vec!["-m".into(), "freefall".into(), "serve".into()])
+        }
+    };
+    let mut cmd = Command::new(&exe);
+    cmd.args(&prefix);
+    cmd.args(["--host", "127.0.0.1", "--port", &port.to_string()]);
     if !provider.trim().is_empty() {
         cmd.args(["--provider", provider.trim()]);
     }
@@ -65,7 +105,12 @@ pub fn start(
     cmd.stdin(Stdio::piped());
 
     let mut child = cmd.spawn().map_err(|e| {
-        format!("启动 brain 失败（{exe}）：{e}。先确认这个解释器里装好了 freefall（仓库根目录 `pip install -e .`）。")
+        let shown = exe.display();
+        if bundled.is_some() {
+            format!("启动内置 brain 失败（{shown}）：{e}。安装可能不完整，重新安装一次试试。")
+        } else {
+            format!("启动 brain 失败（{shown}）：{e}。安装版应自带 brain 运行时；源码运行请先跑 packaging/stage-brain.ps1 或填好 Python 路径。")
+        }
     })?;
     let stdin = child.stdin.take().ok_or("拿不到 brain 的 stdin")?;
     Ok(Brain { child, _stdin: stdin })
