@@ -25,8 +25,9 @@ freefall-client-core = { path = "../clients/core" }
 freefall-windows = { path = "../clients/windows" }
 
 # Job Object：app 退出/被杀时由系统直接清掉 brain、MCP 整棵子进程树。
+# Win32_System_Threading 是 CreateJobObjectW / JOBOBJECT_EXTENDED_LIMIT_INFORMATION 的开关。
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_JobObjects"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [profile.release]
 opt-level = 2

@@ -425,12 +425,12 @@ fn main() {
                     if let Some(mut b) = slot.take() {
                         b.stop();
                     }
-                }
+                };
                 if let Ok(mut slot) = state.mcp.lock() {
                     if let Some(mut b) = slot.take() {
                         b.stop();
                     }
-                }
+                };
             }
         });
 }
