@@ -5,87 +5,180 @@
 <title>Sky Agent</title>
 <style>
   :root { color-scheme: dark; }
-  body { margin: 0; padding: 14px; font: 13px/1.5 "Segoe UI", system-ui, sans-serif; background: #16181d; color: #e6e8ec; }
-  h1 { font-size: 15px; margin: 0 0 10px; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16px; font: 13px/1.55 "Segoe UI", system-ui, sans-serif; background: #16181d; color: #e6e8ec; }
+  h1 { font-size: 16px; margin: 0; }
   h2 { font-size: 12px; margin: 16px 0 6px; color: #9aa3b2; font-weight: 600; letter-spacing: .04em; }
+  .head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+  .sub { color: #7c8594; font-size: 12px; }
   label { display: block; margin: 6px 0 2px; color: #9aa3b2; }
-  input, select, textarea { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; border: 1px solid #2c313a; background: #1d2026; color: inherit; font: inherit; }
-  textarea { min-height: 56px; resize: vertical; }
+  input, select, textarea { width: 100%; padding: 7px 9px; border-radius: 6px; border: 1px solid #2c313a; background: #1d2026; color: inherit; font: inherit; }
+  textarea { min-height: 64px; resize: vertical; }
   .row { display: flex; gap: 8px; align-items: center; }
   .row > * { flex: 1; }
   .check { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
-  .check input { width: auto; }
-  button { padding: 7px 12px; border-radius: 6px; border: 1px solid #2c313a; background: #262b33; color: inherit; font: inherit; cursor: pointer; }
+  .check input { width: auto; flex: none; }
+  .check label { margin: 0; color: inherit; }
+  button { padding: 8px 12px; border-radius: 6px; border: 1px solid #2c313a; background: #262b33; color: inherit; font: inherit; cursor: pointer; }
   button.primary { background: #2f6fde; border-color: #2f6fde; }
   button.danger { background: #7a2b2b; border-color: #7a2b2b; }
   button:disabled { opacity: .5; cursor: default; }
-  #status { padding: 6px 8px; border-radius: 6px; background: #1d2026; border: 1px solid #2c313a; white-space: pre-wrap; }
+  button.wide { width: 100%; padding: 10px; font-size: 14px; }
+  #status { padding: 7px 9px; border-radius: 6px; background: #1d2026; border: 1px solid #2c313a; white-space: pre-wrap; margin-bottom: 10px; }
   #log { height: 150px; overflow: auto; font: 11px/1.5 ui-monospace, Consolas, monospace; background: #111317; border: 1px solid #2c313a; border-radius: 6px; padding: 6px 8px; white-space: pre-wrap; }
-  .hint { color: #7c8594; font-size: 11px; margin-top: 2px; }
+  .hint { color: #7c8594; font-size: 11px; margin-top: 4px; }
   .keys { display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center; }
+  .keys input { grid-column: 1 / span 2; }
   .ok { color: #5fbf7f; }
+  .warn { color: #e0a040; }
+  .card { display: flex; gap: 8px; align-items: flex-start; padding: 9px 10px; margin: 6px 0; border: 1px solid #2c313a; border-radius: 8px; background: #1b1e24; cursor: pointer; }
+  .card input { width: auto; margin-top: 2px; flex: none; }
+  .card b { display: block; font-weight: 600; }
+  .card span { color: #8b94a3; font-size: 11px; }
+  .card.on { border-color: #2f6fde; background: #1b2433; }
+  details { margin-top: 14px; border: 1px solid #262a32; border-radius: 8px; padding: 6px 10px; }
+  summary { cursor: pointer; color: #9aa3b2; font-size: 12px; padding: 2px 0; }
+  .gap { height: 8px; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
-<h1>Sky Agent</h1>
-<div id="status">未连接</div>
 
-<h2>会话</h2>
-<div class="row">
-  <button id="start" class="primary">开始</button>
-  <button id="stop" class="danger" disabled>停止</button>
+<div class="head">
+  <h1>Sky Agent</h1>
+  <span class="sub" id="rt"></span>
 </div>
-<div class="row" style="margin-top:8px">
+
+<!-- ============ 首次打开：引导 ============ -->
+<section id="onboard" hidden>
+  <div class="sub" style="margin-bottom:10px">先选它用哪个模型。只需要选一次，之后随时可以在“高级设置”里改。</div>
+
+  <label class="card"><input type="radio" name="src" value="demo" checked>
+    <div><b>Demo（免 key，先试试）</b><span>内置脚本模型，不联网、不花钱，只会演练。</span></div></label>
+  <label class="card"><input type="radio" name="src" value="chatgpt">
+    <div><b>ChatGPT 订阅</b><span>用本机已登录的 Codex CLI（需要先装好并 <code>codex login</code>）。</span></div></label>
+  <label class="card"><input type="radio" name="src" value="claudecode">
+    <div><b>Claude 订阅</b><span>用本机已登录的 Claude Code CLI（需要先装好并登录）。是否合乎条款请自己判断。</span></div></label>
+  <label class="card"><input type="radio" name="src" value="apikey">
+    <div><b>API key</b><span>OpenRouter / OpenAI / Anthropic / Gemini / DeepSeek，粘贴一个 key 即可，存进 Windows 凭据管理器。</span></div></label>
+  <label class="card"><input type="radio" name="src" value="ollama">
+    <div><b>本机 Ollama</b><span>模型全在本地跑，不发给云端（需要已装 Ollama 并拉过模型）。</span></div></label>
+
+  <div id="panel-apikey" hidden>
+    <label>选厂商</label>
+    <select id="obVendor">
+      <option value="openrouter">OpenRouter（推荐，可换多家模型）</option>
+      <option value="openai">OpenAI</option>
+      <option value="anthropic">Anthropic</option>
+      <option value="gemini">Google Gemini</option>
+      <option value="deepseek">DeepSeek</option>
+    </select>
+    <label>粘贴 API key</label>
+    <input id="obKey" type="password" placeholder="sk-..." autocomplete="off">
+    <div class="hint" id="obKeyHint"></div>
+  </div>
+
+  <div id="panel-ollama" hidden>
+    <label>模型名（<code>ollama list</code> 里看到的）</label>
+    <input id="obOllama" value="qwen2.5vl" placeholder="qwen2.5vl">
+    <div class="hint">会使用 <code>ollama:模型名</code>，不需要 key。</div>
+  </div>
+
+  <div id="obMsg" class="hint"></div>
+  <div class="gap"></div>
+  <button id="obDone" class="primary wide">完成，开始使用</button>
+</section>
+
+<!-- ============ 主界面 ============ -->
+<section id="main" hidden>
+  <div id="status">未连接</div>
+
   <textarea id="text" placeholder="要它做什么？例如：打开记事本，输入 hello"></textarea>
-</div>
-<div class="row">
-  <button id="send" disabled>发送</button>
-  <button id="talk" disabled>按住说话</button>
-  <button id="clearDraw">清空绘制</button>
-</div>
+  <div class="row" style="margin-top:8px">
+    <button id="start" class="primary">开始</button>
+    <button id="stop" class="danger" disabled>停止</button>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <button id="send" disabled>发送</button>
+    <button id="talk" disabled>按住说话</button>
+  </div>
 
-<h2>模式</h2>
-<select id="mode">
-  <option value="dry-run">dry-run（只演练，不动任何东西）</option>
-  <option value="background">background（后台操作绑定应用）</option>
-  <option value="drive">drive（真实鼠标键盘，需同意）</option>
-  <option value="guide">guide（只讲解和指点，不动手）</option>
-</select>
-<div class="check"><input type="checkbox" id="driveConsent"><label for="driveConsent" style="margin:0">我同意 drive 模式真实操作我的鼠标键盘</label></div>
-<div class="check"><input type="checkbox" id="drawEnabled"><label for="drawEnabled" style="margin:0">允许在屏幕上绘制（Guide 指点）</label></div>
-<label>私有模式绑定应用（可执行名，留空为全屏）</label>
-<input id="privateApp" placeholder="notepad">
+  <label style="margin-top:12px">模式</label>
+  <select id="mode">
+    <option value="dry-run">演练（只计划，不动鼠标键盘）</option>
+    <option value="guide">指点（只讲解和画圈，不动手）</option>
+    <option value="background">后台（在绑定的应用里操作，不挪鼠标）</option>
+    <option value="drive">真实操作（用你的鼠标键盘，需同意）</option>
+  </select>
+  <div class="check" id="driveRow" hidden><input type="checkbox" id="driveConsent"><label for="driveConsent">我同意真实操作我的鼠标键盘</label></div>
+  <div class="hint" id="modeHint"></div>
 
-<h2>模型</h2>
-<label>provider</label>
-<input id="provider" placeholder="openrouter:google/gemini-3.1-flash-lite">
-<div class="hint">订阅类填 <code>chatgpt</code>（用本机 Codex CLI）或 <code>claudecode</code>（用本机 Claude Code CLI）；本地填 <code>ollama:模型名</code>；API key 类填 <code>openrouter:厂商/模型</code>、<code>openai:模型</code>、<code>anthropic:模型</code>、<code>gemini:模型</code>、<code>deepseek:模型</code>。留空用 brain 默认。</div>
-<label>decider（快判模型，留空用默认）</label>
-<input id="decider">
-<label>语音识别 stt（留空用 brain 默认）</label>
-<input id="stt" placeholder="whisper-local / openai:gpt-4o-mini-transcribe / deepseek:asr">
-<label>stt 语言（留空自动）</label>
-<input id="sttLanguage" placeholder="zh">
+  <!-- 高级设置：默认折叠 -->
+  <details id="adv">
+    <summary>高级设置</summary>
 
-<h2>brain</h2>
-<div class="check"><input type="checkbox" id="startBrain"><label for="startBrain" style="margin:0">由本程序启动 brain</label></div>
-<label>Python（装了 freefall 的解释器）</label>
-<input id="python" placeholder="C:\path\to\.venv\Scripts\python.exe">
-<label>端口</label>
-<input id="brainPort" type="number" value="8765">
+    <h2>模型</h2>
+    <label>provider</label>
+    <input id="provider" placeholder="openrouter:google/gemini-3.1-flash-lite">
+    <div class="hint">订阅类 <code>chatgpt</code> / <code>claudecode</code>；本地 <code>ollama:模型名</code>；API key 类 <code>openrouter:厂商/模型</code> 等；<code>fake:demo</code> 免 key 演练。</div>
+    <label>decider（快判模型）</label>
+    <input id="decider" placeholder="local 或 openai:gpt-6-luna">
+    <label>语音识别 stt</label>
+    <input id="stt" placeholder="openai:gpt-4o-mini-transcribe / deepseek:asr / whisper-local">
+    <label>stt 语言</label>
+    <input id="sttLanguage" placeholder="zh（留空自动）">
 
-<h2>API key（存 Windows 凭据管理器）</h2>
-<div id="keys" class="keys"></div>
-<div class="hint">订阅类和本地模型不需要 key。填好一个就点保存。</div>
+    <h2>会话</h2>
+    <label>私有模式绑定应用（可执行名，留空为全屏）</label>
+    <input id="privateApp" placeholder="notepad">
+    <div class="check"><input type="checkbox" id="drawEnabled"><label for="drawEnabled">允许在屏幕上绘制（Guide 指点）</label></div>
+    <div class="row">
+      <button id="clearDraw">清空绘制</button>
+    </div>
 
-<h2>日志</h2>
-<div id="log"></div>
+    <h2>brain 运行时</h2>
+    <div class="check"><input type="checkbox" id="startBrain"><label for="startBrain">由本程序启动 brain（连接已有 brain 时取消）</label></div>
+    <label>Python（安装版已内置，留空即可）</label>
+    <input id="python" placeholder="安装版已内置，无需填写">
+    <label>端口</label>
+    <input id="brainPort" type="number" value="8765">
+
+    <h2>API key（存 Windows 凭据管理器）</h2>
+    <div id="keys" class="keys"></div>
+    <div class="hint">订阅类和本地模型不需要 key。填好一个就点保存。</div>
+
+    <div class="gap"></div>
+    <button id="save" class="primary wide">保存设置</button>
+    <div class="hint" id="saveMsg"></div>
+  </details>
+
+  <details id="logBox">
+    <summary>运行日志</summary>
+    <div id="log"></div>
+  </details>
+</section>
 
 <script>
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);
 let running = false;
+let settings = null;
+
+const VENDORS = {
+  openrouter: { env: 'OPENROUTER_API_KEY', provider: 'openrouter:google/gemini-3.1-flash-lite', decider: 'local', stt: '' },
+  openai:     { env: 'OPENAI_API_KEY', provider: 'openai:gpt-6-luna', decider: 'openai:gpt-6-luna', stt: 'openai:gpt-4o-mini-transcribe' },
+  anthropic:  { env: 'ANTHROPIC_API_KEY', provider: 'anthropic:claude-haiku-5-5', decider: 'local', stt: '' },
+  gemini:     { env: 'GEMINI_API_KEY', provider: 'gemini:gemini-3.1-flash-lite', decider: 'local', stt: '' },
+  deepseek:   { env: 'DEEPSEEK_API_KEY', provider: 'deepseek:deepseek-flash', decider: 'local', stt: '' },
+};
+
+const MODE_HINTS = {
+  'dry-run': '演练：只计划并展示它想做什么，不点击、不输入。',
+  'guide': '指点：只讲解、在屏幕上画出来，不动手。',
+  'background': '后台：在“私有模式绑定应用”里操作，你的鼠标不用让位。',
+  'drive': '真实操作：真的动你的鼠标和键盘；按 Esc 两次可随时停止。',
+};
 
 function log(line) {
   const el = $('log');
@@ -106,6 +199,7 @@ function readSettings() {
     drive_consent: $('driveConsent').checked,
     draw_enabled: $('drawEnabled').checked,
     start_brain: $('startBrain').checked,
+    onboarded: true,
   };
 }
 
@@ -121,6 +215,13 @@ function fillSettings(s) {
   $('driveConsent').checked = !!s.drive_consent;
   $('drawEnabled').checked = !!s.draw_enabled;
   $('startBrain').checked = !!s.start_brain;
+  syncMode();
+}
+
+function syncMode() {
+  const m = $('mode').value;
+  $('modeHint').textContent = MODE_HINTS[m] || '';
+  $('driveRow').hidden = m !== 'drive';
 }
 
 async function save() {
@@ -128,8 +229,11 @@ async function save() {
     const s = readSettings();
     await invoke('save_settings', { settings: s });
     await invoke('set_draw_enabled', { enabled: s.draw_enabled });
+    settings = s;
+    $('saveMsg').textContent = '设置已保存';
     log('设置已保存');
-  } catch (e) { log('保存设置失败：' + e); }
+    return s;
+  } catch (e) { log('保存设置失败：' + e); $('saveMsg').textContent = '保存失败：' + e; return null; }
 }
 
 function setRunning(on) {
@@ -145,30 +249,83 @@ async function refreshKeys() {
   const box = $('keys');
   box.innerHTML = '';
   for (const [vendor, env, has] of rows) {
+    const label = document.createElement('div');
+    label.innerHTML = `<span class="${has ? 'ok' : ''}">${vendor}</span> <span class="hint">${env}</span>`;
+    label.style.alignSelf = 'center';
+    const btn = document.createElement('button');
+    btn.textContent = has ? '更新' : '保存';
     const input = document.createElement('input');
     input.type = 'password';
     input.placeholder = has ? '已保存（留空保持不变）' : '未设置';
-    const btn = document.createElement('button');
-    btn.textContent = has ? '更新' : '保存';
     btn.onclick = async () => {
       if (!input.value) { log(env + '：没填内容'); return; }
       try { await invoke('save_key', { name: env, value: input.value }); input.value = ''; log(env + ' 已保存'); refreshKeys(); }
       catch (e) { log('保存密钥失败：' + e); }
     };
-    const label = document.createElement('div');
-    label.innerHTML = `<span class="${has ? 'ok' : ''}">${vendor}</span> <span class="hint">${env}</span>`;
-    label.style.alignSelf = 'center';
     box.appendChild(label);
     box.appendChild(btn);
-    // 输入框放在下一行，避免挤压
-    input.style.gridColumn = '1 / span 2';
     box.appendChild(input);
   }
 }
 
+// ---------- 引导 ----------
+function selectedSource() {
+  const el = document.querySelector('input[name="src"]:checked');
+  return el ? el.value : 'demo';
+}
+
+function refreshOnboard() {
+  const src = selectedSource();
+  document.querySelectorAll('.card').forEach((c) => {
+    c.classList.toggle('on', c.querySelector('input').checked);
+  });
+  $('panel-apikey').hidden = src !== 'apikey';
+  $('panel-ollama').hidden = src !== 'ollama';
+  const v = VENDORS[$('obVendor').value] || VENDORS.openrouter;
+  $('obKeyHint').textContent = `key 会存进 Windows 凭据管理器（${v.env}），provider 用 ${v.provider}。`;
+}
+document.querySelectorAll('input[name="src"]').forEach((r) => r.onchange = refreshOnboard);
+$('obVendor').onchange = refreshOnboard;
+
+$('obDone').onclick = async () => {
+  const src = selectedSource();
+  let provider = '', decider = 'local', stt = '';
+  try {
+    if (src === 'demo') { provider = 'fake:demo'; decider = 'local'; }
+    else if (src === 'chatgpt') { provider = 'chatgpt'; }
+    else if (src === 'claudecode') { provider = 'claudecode'; }
+    else if (src === 'ollama') {
+      const m = $('obOllama').value.trim() || 'qwen2.5vl';
+      provider = 'ollama:' + m;
+    } else {
+      const v = VENDORS[$('obVendor').value] || VENDORS.openrouter;
+      provider = v.provider; decider = v.decider; stt = v.stt;
+      const key = $('obKey').value.trim();
+      if (key) await invoke('save_key', { name: v.env, value: key });
+    }
+    const s = Object.assign({
+      provider, decider, stt, stt_language: '',
+      python: '', brain_port: 8765, mode: 'dry-run', private_app: '',
+      drive_consent: false, draw_enabled: true, start_brain: true,
+    }, { onboarded: true });
+    await invoke('save_settings', { settings: s });
+    settings = s;
+    fillSettings(s);
+    await refreshKeys();
+    $('onboard').hidden = true;
+    $('main').hidden = false;
+    log('已选模型：' + provider);
+  } catch (e) {
+    $('obMsg').textContent = '保存失败：' + e;
+    $('obMsg').className = 'hint warn';
+  }
+};
+
+// ---------- 主界面操作 ----------
 $('start').onclick = async () => {
-  await save();
-  try { await invoke('start_session'); } catch (e) { log('启动失败：' + e); }
+  if (await save()) {
+    try { await invoke('start_session'); } catch (e) { log('启动失败：' + e); $('status').textContent = '启动失败：' + e; }
+  }
 };
 $('stop').onclick = () => invoke('stop_session');
 $('send').onclick = async () => {
@@ -184,10 +341,11 @@ $('clearDraw').onclick = async () => {
   await invoke('draw_event', { kind: 'cleared' });
   log('已请求清空绘制');
 };
-$('mode').onchange = save;
-$('driveConsent').onchange = save;
-$('drawEnabled').onchange = save;
-$('startBrain').onchange = save;
+$('save').onclick = save;
+$('mode').onchange = () => { syncMode(); if (settings && settings.onboarded) save(); };
+$('driveConsent').onchange = () => { if (settings && settings.onboarded) save(); };
+$('drawEnabled').onchange = () => { if (settings && settings.onboarded) save(); };
+$('startBrain').onchange = () => { if (settings && settings.onboarded) save(); };
 
 listen('session://state', (e) => {
   const { state, message, mode, session } = e.payload;
@@ -203,8 +361,22 @@ listen('session://talk', (e) => $('talk').textContent = e.payload.on ? '正在�
 
 (async () => {
   try {
-    fillSettings(await invoke('get_settings'));
+    const st = await invoke('runtime_status');
+    if (st.bundled) {
+      $('rt').textContent = 'brain 运行时：已内置';
+      $('python').placeholder = '已内置，无需填写';
+    } else {
+      $('rt').textContent = 'brain 运行时：未内置（源码运行）';
+    }
+    settings = await invoke('get_settings');
+    fillSettings(settings);
     await refreshKeys();
+    refreshOnboard();
+    if (settings.onboarded) {
+      $('main').hidden = false;
+    } else {
+      $('onboard').hidden = false;
+    }
   } catch (e) { log('初始化失败：' + e); }
 })();
 </script>
